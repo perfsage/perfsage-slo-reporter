@@ -257,4 +257,23 @@ class SLOAnalysisListenerTest {
         assertFalse(Files.exists(dir.resolve("spool").resolve("run-sp-ns")), "no spool is left behind");
         assertEquals(1, exits.size());
     }
+
+    @Test
+    void anInvalidSignalPilotUrlFailsBeforeTheSpoolIsCreated(@TempDir Path dir) throws Exception {
+        stub = RevealStub.startOnFreePort();
+        Properties props = new Properties();
+        props.setProperty("reveal.url", stub.url());
+        props.setProperty("reveal.runId", "run-sp-url");
+        props.setProperty("reveal.spoolDir", dir.resolve("spool").toString());
+        props.setProperty("signalpilot.url", "sp:9000");
+        props.setProperty("signalpilot.namespace", "shop");
+        SLOAnalysisListener l = new SLOAnalysisListener();
+        l.exitHandler = m -> { };
+        BackendListenerContext ctx = new BackendListenerContext(params(dir));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> l.setupTest(ctx, props, Map.of(), null));
+        assertTrue(e.getMessage().contains("http:// or https://"), e.getMessage());
+        assertFalse(Files.exists(dir.resolve("spool").resolve("run-sp-url")), "no spool is left behind");
+        assertTrue(stub.runContexts.isEmpty());
+    }
 }

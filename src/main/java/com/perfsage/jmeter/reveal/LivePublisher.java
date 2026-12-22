@@ -71,10 +71,14 @@ public final class LivePublisher {
     }
 
     /**
-     * @param drained  every frame was acknowledged and the run was finished
-     * @param spoolDir where undelivered frames remain when not drained, otherwise null
+     * @param drained    every frame was acknowledged and the run was finished
+     * @param spoolDir   where undelivered frames remain when not drained, otherwise null
+     * @param replayable a later {@link SpoolReplay} can complete the run; false when Reveal lost a live run
+     *                   after acknowledging frames, which cannot be sent again
+     * @param warning    a problem that did not stop delivery (removing the spool after Reveal finished the run), or null
      */
-    public record Result(boolean drained, String reportId, String liveRunId, String error, Stats stats, Path spoolDir) {
+    public record Result(boolean drained, String reportId, String liveRunId, String error, Stats stats, Path spoolDir,
+                         boolean replayable, String warning) {
     }
 
     private record Chunk(StringBuilder text, int records) {
@@ -118,6 +122,8 @@ public final class LivePublisher {
     private volatile boolean sealingDone;
     private volatile boolean stopSender;
     private volatile boolean done;
+    private volatile boolean runLost;
+    private volatile String cleanupWarning;
 
     private ScheduledExecutorService sealer;
     private Thread sender;
@@ -267,6 +273,12 @@ public final class LivePublisher {
     }
 
     private void runSender() {
+        if (spool.runLost()) {
+            runLost = true;
+            fatalError = "Reveal lost live run " + spool.liveRunId() + " after it acknowledged frames of producer '" + producer
+                    + "', so the " + spool.pendingFrames() + " frame(s) in " + spool.dir() + " cannot complete it; nothing was sent";
+            return;
+        }
         long backoff = opts.minBackoffMs();
         int recreations = 0;
         while (!stopSender) {
@@ -284,8 +296,13 @@ public final class LivePublisher {
                 if (seq == null) {
                     if (sealed) {
                         reportId = client.finish(live);
-                        spool.deleteAll();
                         done = true;
+                        try {
+                            spool.deleteAll();
+                        } catch (IOException e) {
+                            cleanupWarning = "Reveal finished live run " + live + ", but removing spool " + spool.dir()
+                                    + " failed: " + e.getMessage();
+                        }
                         return;
                     }
                     waitForWork(opts.flushIntervalMs());
@@ -309,9 +326,16 @@ public final class LivePublisher {
             } catch (RevealException e) {
                 lastError = e.getMessage();
                 if (e.status() == 404 && liveRunId != null && (ackedBeforeStart || framesSent.get() > 0)) {
-                    fatalError = "Reveal no longer knows live run " + liveRunId + " (HTTP 404) after it acknowledged frames of producer '"
+                    runLost = true;
+                    String error = "Reveal no longer knows live run " + liveRunId + " (HTTP 404) after it acknowledged frames of producer '"
                             + producer + "'; those frames cannot be sent again, so the run in Reveal is incomplete. "
                             + "Stopped sending: " + e.getMessage();
+                    try {
+                        spool.markRunLost();
+                    } catch (IOException io) {
+                        error += "; recording this in " + spool.dir() + " failed: " + io.getMessage();
+                    }
+                    fatalError = error;
                     return;
                 }
                 if (e.status() == 404 && liveRunId != null && recreations < MAX_RUN_RECREATIONS) {
@@ -388,7 +412,7 @@ public final class LivePublisher {
                 }
             }
             if (done) {
-                result = new Result(true, reportId, liveRunId, null, stats(), null);
+                result = new Result(true, reportId, liveRunId, null, stats(), null, false, cleanupWarning);
                 return result;
             }
             stopSender = true;
@@ -410,7 +434,8 @@ public final class LivePublisher {
                     error += "; releasing the spool lock failed: " + e.getMessage();
                 }
             }
-            result = new Result(done, reportId, liveRunId, done ? null : error, stats(), done ? null : spool.dir());
+            result = new Result(done, reportId, liveRunId, done ? null : error, stats(), done ? null : spool.dir(),
+                    !done && !runLost, cleanupWarning);
             return result;
         }
     }

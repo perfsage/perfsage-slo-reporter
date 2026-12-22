@@ -116,7 +116,8 @@ jmeter -n -t checkout.jmx -l results.jtl -Jreveal.url=https://reveal.internal:80
 - If Reveal answers 404 for the live run before acknowledging any frame, the listener creates the run
   again. After frames were acknowledged, re-sending them is impossible, because acknowledged frames are
   deleted. In that case the listener stops, reports that the run in Reveal is incomplete, and keeps the
-  remaining frames in the spool.
+  remaining frames in the spool. Replay cannot complete such a run: the spool records the loss, the
+  log prints no replay command for it, and a replay sends nothing and exits with status 1.
 - When the test ends, the listener waits up to `drainTimeoutSeconds` (default 30) for the spool to
   empty, then asks Reveal to finish the run. If Reveal is still unreachable, the frames stay in the
   spool and the log prints the command that sends them later:
@@ -128,7 +129,7 @@ jmeter -n -t checkout.jmx -l results.jtl -Jreveal.url=https://reveal.internal:80
   The spool remembers the Reveal URL and the live run. Replay reads the token only from `REVEAL_TOKEN`.
   It exits with status 0 once Reveal has acknowledged every frame and finished the run, or with status
   1 and keeps the spool otherwise. A running test locks its spool, so neither replay nor another test
-  can touch it.
+  can touch it. At start, the listener warns about spools that earlier runs left behind.
 - `-Jreveal.honorAbort=true` stops the test when Reveal answers a frame with `abort` (for example, an
   SLO breach in Reveal). It is off by default. On an RMI controller, JMeter offers no API to stop
   the remote injectors. There the listener only logs the request; stop the test with `bin/stoptest.sh`.

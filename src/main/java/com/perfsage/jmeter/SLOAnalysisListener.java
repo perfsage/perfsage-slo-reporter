@@ -95,7 +95,7 @@ public class SLOAnalysisListener implements BackendListenerClient {
     private String projectName;
     private String scenarioName;
     private String revealUrl;
-    private LivePublisher publisher;
+    private volatile LivePublisher publisher;
     private String producer;
     private PerfsageProject.VersionProbeSpec probe;
     private String releaseAtStart;
@@ -155,20 +155,36 @@ public class SLOAnalysisListener implements BackendListenerClient {
         try {
             configure(context, props, env, plan);
         } catch (IOException | RuntimeException e) {
-            if (publisher != null) {
-                publisher.finish(Duration.ZERO);
-                publisher = null;
-            }
+            abandonPublisher();
             error("Listener setup failed, so JMeter will not run the test: " + e.getMessage());
             exitHandler.accept("listener setup failed: " + e.getMessage());
             throw e;
         }
     }
 
+    /** Stops a publisher whose test never ran; removes its spool when no frame was written. */
+    private void abandonPublisher() {
+        if (publisher == null) {
+            return;
+        }
+        LivePublisher.Result r = publisher.finish(Duration.ZERO);
+        publisher = null;
+        if (r.spoolDir() != null && r.stats().framesSealed() == 0) {
+            try {
+                FrameSpool.open(r.spoolDir()).deleteAll();
+            } catch (IOException e) {
+                warn("Could not remove the empty spool " + r.spoolDir() + ": " + e.getMessage());
+            }
+        }
+    }
+
     private void configure(BackendListenerContext context, Properties props, Map<String, String> env, Path plan)
             throws IOException {
-        publisher = null;
+        abandonPublisher();
         remoteSamplesSeen = false;
+        signalPilot = null;
+        signalPilotRunId = null;
+        signalPilotError = null;
         settings = ListenerSettings.resolve(parameters(context), props, env, jmeterHomeOrNull());
         aggregator = new StreamingAggregator();
         if (context.containsParameter("analysisWindowSeconds")
@@ -204,7 +220,6 @@ public class SLOAnalysisListener implements BackendListenerClient {
             probe = new PerfsageProject.VersionProbeSpec(settings.versionProbeUrl(),
                     firstNonBlank(settings.versionProbeJsonPath(), "$.version"));
         }
-        releaseAtStart = probeRelease("start");
 
         say("Reveal Listener for JMeter " + listenerVersion() + " initialized (run " + runId + ", producer " + producer + ")");
         say("Output: " + settings.outputDir().resolve(settings.outputFile()) + " " + settings.formats());
@@ -218,12 +233,19 @@ public class SLOAnalysisListener implements BackendListenerClient {
             throw new IllegalArgumentException("signalpilot.url is set but no Kubernetes namespace is known: set "
                     + "environments[].k8s.namespace or integrations.signalpilot.namespace in perfsage.yaml, or -Jsignalpilot.namespace");
         }
+        // Clients validate their URLs; build them before anything is started or written.
+        RevealClient revealClient = revealUrl != null
+                ? new RevealClient(revealUrl, settings.revealToken(), Duration.ofSeconds(10)) : null;
+        if (settings.signalPilotUrl() != null) {
+            signalPilot = new SignalPilotClient(settings.signalPilotUrl(), settings.signalPilotToken(), Duration.ofSeconds(10));
+        }
+        releaseAtStart = probeRelease("start");
         Map<String, Object> runContext = null;
         if (revealUrl != null || settings.signalPilotUrl() != null) {
             runContext = buildRunContext(plan, props, env, scenario);
         }
-        if (revealUrl != null) {
-            startLivePush(runContext, mintedRunId);
+        if (revealClient != null) {
+            startLivePush(revealClient, runContext, mintedRunId);
         } else {
             say("Live push: off (no Reveal URL); offline SLO-only mode");
         }
@@ -332,25 +354,48 @@ public class SLOAnalysisListener implements BackendListenerClient {
                 project != null ? project.signalPilotNamespace() : null);
     }
 
-    private void startLivePush(Map<String, Object> runContext, boolean mintedRunId) throws IOException {
+    private void startLivePush(RevealClient client, Map<String, Object> runContext, boolean mintedRunId)
+            throws IOException {
         Path spoolRoot = settings.spoolDir();
         Files.createDirectories(spoolRoot);
-        for (Path leftover : FrameSpool.findAll(spoolRoot)) {
-            if (FrameSpool.inUse(leftover)) {
-                continue;
-            }
-            warn("Undelivered frames from an earlier run are in " + leftover + "; send them with: " + replayCommand(leftover));
-        }
-        FrameSpool spool = FrameSpool.create(spoolRoot, revealUrl, runId, producer, objectMapper.writeValueAsBytes(runContext));
-        RevealClient client = new RevealClient(revealUrl, settings.revealToken(), Duration.ofSeconds(10));
-        publisher = new LivePublisher(client, spool, producer,
-                LivePublisher.Options.defaults(settings.honorAbort(), settings.maxSpoolBytes()), this::onAbort);
+        warnAboutLeftoverSpools(spoolRoot);
+        LivePublisher.Options options = LivePublisher.Options.defaults(settings.honorAbort(), settings.maxSpoolBytes());
+        byte[] runContextJson = objectMapper.writeValueAsBytes(runContext);
+        FrameSpool spool = FrameSpool.create(spoolRoot, revealUrl, runId, producer, runContextJson);
+        publisher = new LivePublisher(client, spool, producer, options, this::onAbort);
         publisher.start();
         say("Live push: " + VersionProbe.redact(revealUrl) + " (token " + (settings.revealToken() == null ? "unset" : "set")
                 + ", honorAbort=" + settings.honorAbort() + ", spool " + spool.dir() + ")");
         if (mintedRunId) {
             say("Several independent JMeter processes? Give each the same -Jreveal.runId=<id> to share one Reveal run "
                     + "(RMI distributed tests need nothing extra: this listener runs on the controller)");
+        }
+    }
+
+    /** Best effort: a spool that disappears or cannot be read while scanning is skipped with a warning. */
+    private static void warnAboutLeftoverSpools(Path spoolRoot) {
+        List<Path> spools;
+        try {
+            spools = FrameSpool.findAll(spoolRoot);
+        } catch (IOException e) {
+            warn("Could not scan " + spoolRoot + " for undelivered frames: " + e.getMessage());
+            return;
+        }
+        for (Path leftover : spools) {
+            try {
+                if (FrameSpool.inUse(leftover)) {
+                    continue;
+                }
+                if (FrameSpool.recordsLostRun(leftover)) {
+                    warn("Frames from an earlier run are in " + leftover + ", but Reveal lost that run after acknowledging "
+                            + "frames, so they cannot complete it; save what you need and delete the directory");
+                } else {
+                    warn("Undelivered frames from an earlier run are in " + leftover + "; send them with: "
+                            + replayCommand(leftover));
+                }
+            } catch (IOException e) {
+                warn("Could not check spool " + leftover + ": " + e.getMessage());
+            }
         }
     }
 
@@ -365,7 +410,6 @@ public class SLOAnalysisListener implements BackendListenerClient {
     }
 
     private void startSignalPilot(Map<String, Object> runContext) {
-        signalPilot = new SignalPilotClient(settings.signalPilotUrl(), settings.signalPilotToken(), Duration.ofSeconds(10));
         try {
             signalPilotRunId = signalPilot.start(runContext);
             say("SignalPilot: load-test run " + signalPilotRunId + " started at " + VersionProbe.redact(settings.signalPilotUrl()));
@@ -391,16 +435,17 @@ public class SLOAnalysisListener implements BackendListenerClient {
 
     @Override
     public void handleSampleResults(List<SampleResult> sampleResults, BackendListenerContext context) {
+        LivePublisher pub = publisher;
         for (SampleResult sr : sampleResults) {
             boolean success = sr.isSuccessful();
             String failure = success ? null : failureMessage(sr);
             aggregator.add(sr.getSampleLabel(), sr.getStartTime(), sr.getTime(), success, failure);
-            if (publisher != null) {
+            if (pub != null) {
                 String generator = generatorOf(sr.getThreadName(), producer);
                 if (!remoteSamplesSeen && !generator.equals(producer)) {
                     remoteSamplesSeen = true;
                 }
-                publisher.offer(new IngestRecord(sr.getStartTime(), sr.getTime(), sr.getSampleLabel(), success,
+                pub.offer(new IngestRecord(sr.getStartTime(), sr.getTime(), sr.getSampleLabel(), success,
                         sr.getResponseCode(), failure, sr.getBytesAsLong(), sr.getSentBytes(), sr.getAllThreads(),
                         sr.getThreadName(), generator, sr.getLatency(), sr.getConnectTime()));
             }
@@ -438,8 +483,10 @@ public class SLOAnalysisListener implements BackendListenerClient {
         Instant end = window.endMs() > 0 ? Instant.ofEpochMilli(window.endMs()) : Instant.now();
 
         SLOAnalysisResult.RevealInfo revealInfo = null;
-        if (publisher != null) {
-            LivePublisher.Result r = publisher.finish(settings.drainTimeout());
+        LivePublisher pub = publisher;
+        publisher = null;
+        if (pub != null) {
+            LivePublisher.Result r = pub.finish(settings.drainTimeout());
             LivePublisher.Stats st = r.stats();
             revealInfo = new SLOAnalysisResult.RevealInfo(VersionProbe.redact(revealUrl), r.liveRunId(), r.reportId(),
                     r.drained(), r.error(), st.recordsOffered(), st.recordsDropped(), st.framesSent(), st.retries(),
@@ -450,7 +497,11 @@ public class SLOAnalysisListener implements BackendListenerClient {
                         + (st.retries() > 0 ? " (" + st.retries() + " retries, " + st.throttled() + " throttled)" : ""));
             } else {
                 error("Reveal live push did not finish: " + r.error() + ". Frames are kept in " + r.spoolDir()
-                        + "; send them with: " + replayCommand(r.spoolDir()));
+                        + (r.replayable() ? "; send them with: " + replayCommand(r.spoolDir())
+                        : "; they cannot complete that run, so save what you need and delete the directory"));
+            }
+            if (r.warning() != null) {
+                warn(r.warning());
             }
             if (st.recordsDropped() > 0) {
                 warn(st.recordsDropped() + " samples were not sent to Reveal (buffer or spool limit): " + st.lastError());

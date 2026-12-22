@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.List;
 
@@ -87,4 +88,60 @@ class FrameSpoolTest {
         assertTrue(e.getMessage().contains("1 pending"), e.getMessage());
         assertTrue(Files.exists(a.dir()));
     }
+
+    @Test
+    void probingASpoolHeldByThisJvmKeepsTheLockForOtherProcesses(@TempDir Path root) throws Exception {
+        FrameSpool a = FrameSpool.create(root, "http://r", "run-1", "p1", new byte[]{'{', '}'});
+        assertTrue(FrameSpool.inUse(a.dir()), "in-JVM probe");
+        assertThrows(IOException.class, () -> FrameSpool.open(a.dir()));
+        assertEquals("true", probeFromAnotherProcess(a.dir()), "the lock must survive in-JVM probes");
+        a.close();
+        assertEquals("false", probeFromAnotherProcess(a.dir()));
+    }
+
+    private static String probeFromAnotherProcess(Path dir) throws Exception {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        Process p = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"),
+                SpoolLockProbe.class.getName(), dir.toString()).redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+        assertEquals(0, p.waitFor(), out);
+        return out;
+    }
+
+    @Test
+    void aFailedCreateReleasesTheLock(@TempDir Path root) throws Exception {
+        FrameSpool a = FrameSpool.create(root, "http://r", "run-1", "p1", new byte[]{'{', '}'});
+        a.write(0, new byte[]{1});
+        a.close();
+        IOException e = assertThrows(IOException.class, () -> FrameSpool.create(root, "http://r", "run-1", "p1", new byte[]{'{', '}'}));
+        assertTrue(e.getMessage().contains("already holds frames"), e.getMessage());
+        assertFalse(FrameSpool.inUse(a.dir()), "the refused create must not keep the lock");
+        FrameSpool.open(a.dir()).close();
+    }
+
+    @Test
+    void aFailedDeleteAllReleasesTheLock(@TempDir Path root) throws Exception {
+        FrameSpool a = FrameSpool.create(root, "http://r", "run-1", "p1", new byte[]{'{', '}'});
+        Path stuck = Files.createDirectory(a.dir().resolve("stuck"));
+        Files.write(stuck.resolve("f"), new byte[]{1});
+        Files.setPosixFilePermissions(stuck, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            assertThrows(IOException.class, a::deleteAll);
+            assertFalse(FrameSpool.inUse(a.dir()), "a failed cleanup must not keep the lock");
+        } finally {
+            Files.setPosixFilePermissions(stuck, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+    }
+
+    @Test
+    void aLostRunIsRememberedAcrossReopen(@TempDir Path root) throws Exception {
+        FrameSpool a = FrameSpool.create(root, "http://r", "run-1", "p1", new byte[]{'{', '}'});
+        assertFalse(a.runLost());
+        a.markRunLost();
+        a.close();
+        FrameSpool b = FrameSpool.open(a.dir());
+        assertTrue(b.runLost());
+        b.close();
+    }
+
 }

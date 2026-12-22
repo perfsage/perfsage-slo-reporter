@@ -140,8 +140,8 @@ public final class StreamingAggregator {
 
     /**
      * Run timeline with Reveal's warmup rule: the steady state starts at the first 5 s bucket whose
-     * throughput reaches 80 % of the peak bucket, capped at half the run; without such a bucket it
-     * starts after the first 10 % of the run.
+     * throughput reaches 80 % of the peak bucket (never before the first request), capped at half the
+     * run; without such a bucket it starts after the first 10 % of the run.
      */
     public synchronized RunWindow window() {
         if (overall.count == 0) {
@@ -162,7 +162,7 @@ public final class StreamingAggregator {
         long warmupEnd = fallback;
         for (long[] b : rs.buckets()) {
             if (b[1] / eff >= threshold) {
-                warmupEnd = Math.min(b[0], maxWarmup);
+                warmupEnd = Math.max(start, Math.min(b[0], maxWarmup));
                 break;
             }
         }

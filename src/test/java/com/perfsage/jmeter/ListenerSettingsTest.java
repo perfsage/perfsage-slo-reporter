@@ -123,4 +123,14 @@ class ListenerSettingsTest {
         assertEquals(Duration.ofSeconds(5), s.drainTimeout());
         assertEquals(Path.of("/tmp/sp"), s.spoolDir());
     }
+
+    @Test
+    void aSpoolLimitThatOverflowsIsRejected() {
+        Properties props = new Properties();
+        props.setProperty("reveal.spool.maxMb", "9000000000000");
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> resolve(Map.of(), props, Map.of()));
+        assertTrue(e.getMessage().contains("reveal.spool.maxMb") && e.getMessage().contains("9000000000000"), e.getMessage());
+    }
+
 }

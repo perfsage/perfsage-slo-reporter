@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -266,8 +267,44 @@ class LivePublisherTest {
         LivePublisher.Result r = p.finish(Duration.ofSeconds(10));
         assertFalse(r.drained(), r.toString());
         assertTrue(r.error().contains("404") && r.error().contains("acknowledged"), r.error());
+        assertFalse(r.replayable(), "replaying into a run Reveal has lost cannot complete it");
         assertTrue(r.spoolDir() != null && Files.isDirectory(r.spoolDir()), "undelivered frames stay in the spool");
         assertTrue(stub.runContexts.isEmpty(), "no second live run that silently lacks the acknowledged frames");
+
+        int framesBefore = stub.frameRequests.get();
+        FrameSpool again = FrameSpool.open(r.spoolDir());
+        LivePublisher replay = new LivePublisher(new RevealClient(stub.url(), "tok-secret", Duration.ofSeconds(5)), again,
+                "inj-1", new LivePublisher.Options(200, 500, 64L << 20, false, 50, 400), reason -> { });
+        publishers.add(replay);
+        replay.start();
+        LivePublisher.Result r2 = replay.finish(Duration.ofSeconds(5));
+        assertFalse(r2.drained(), r2.toString());
+        assertFalse(r2.replayable(), "the lost run is remembered in the spool");
+        assertEquals(framesBefore, stub.frameRequests.get(), "a replay does not send frames into a run Reveal lost");
+        assertTrue(stub.runContexts.isEmpty());
+    }
+
+    @Test
+    void aCleanupFailureAfterFinishIsReportedAsAWarning(@TempDir Path dir) throws Exception {
+        stub = RevealStub.startOnFreePort();
+        LivePublisher p = publisher(dir, "run-clean", false, new ArrayList<>(), 64L << 20);
+        for (int i = 0; i < 10; i++) {
+            p.offer(record(i));
+        }
+        Path spoolDir = FrameSpool.findAll(dir).get(0);
+        Path stuck = Files.createDirectory(spoolDir.resolve("stuck"));
+        Files.write(stuck.resolve("f"), new byte[]{1});
+        Files.setPosixFilePermissions(stuck, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            LivePublisher.Result r = p.finish(Duration.ofSeconds(10));
+            assertTrue(r.drained(), r.toString());
+            assertEquals(1, stub.finishCalls.get("lr-run-clean"));
+            assertTrue(r.warning() != null && r.warning().contains("removing spool"), String.valueOf(r.warning()));
+            assertFalse(FrameSpool.inUse(spoolDir), "the lock is released");
+        } finally {
+            Files.setPosixFilePermissions(stuck, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+        assertExactlyOnce(stub, 10);
     }
 
     @Test

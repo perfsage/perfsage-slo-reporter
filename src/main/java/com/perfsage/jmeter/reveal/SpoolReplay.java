@@ -17,7 +17,7 @@ import java.util.List;
 public final class SpoolReplay {
 
     public record Outcome(Path dir, String runId, String producer, int framesBefore, boolean finished, String reportId,
-                          String error) {
+                          String error, String warning) {
     }
 
     private SpoolReplay() {
@@ -34,7 +34,7 @@ public final class SpoolReplay {
             try {
                 spool = FrameSpool.open(dir);
             } catch (IOException e) {
-                out.add(new Outcome(dir, null, null, 0, false, null, e.getMessage()));
+                out.add(new Outcome(dir, null, null, 0, false, null, e.getMessage(), null));
                 continue;
             }
             int before = spool.pendingFrames();
@@ -43,7 +43,7 @@ public final class SpoolReplay {
                     LivePublisher.Options.defaults(false, LivePublisher.DEFAULT_MAX_SPOOL_BYTES), reason -> { });
             p.start();
             LivePublisher.Result r = p.finish(timeout);
-            out.add(new Outcome(dir, spool.runId(), spool.producer(), before, r.drained(), r.reportId(), r.error()));
+            out.add(new Outcome(dir, spool.runId(), spool.producer(), before, r.drained(), r.reportId(), r.error(), r.warning()));
         }
         return out;
     }
@@ -66,6 +66,9 @@ public final class SpoolReplay {
             if (o.finished()) {
                 System.out.println("[PerfSage] Replayed " + o.framesBefore() + " frames for run " + o.runId()
                         + " (producer " + o.producer() + "); report " + o.reportId());
+                if (o.warning() != null) {
+                    System.out.println("[PerfSage] WARNING: " + o.warning());
+                }
             } else {
                 failed++;
                 String what = o.runId() == null ? "spool " + o.dir()

@@ -70,6 +70,12 @@ public record ListenerSettings(
             throw new IllegalArgumentException("drainTimeoutSeconds must be >= 0 and reveal.spool.maxMb >= 1, got "
                     + drainSeconds + " and " + maxSpoolMb);
         }
+        long maxSpoolBytes;
+        try {
+            maxSpoolBytes = Math.multiplyExact(maxSpoolMb, 1L << 20);
+        } catch (ArithmeticException e) {
+            throw new IllegalArgumentException("reveal.spool.maxMb is too large: " + maxSpoolMb + " MB does not fit in a byte count", e);
+        }
         int percentile = (int) l.integer("percentileThreshold", null, 99);
         if (percentile < 1 || percentile > 100) {
             throw new IllegalArgumentException("Listener parameter percentileThreshold must be 1..100, got " + percentile);
@@ -98,7 +104,7 @@ public record ListenerSettings(
                 l.bool("honorAbort", "reveal.honorAbort", false),
                 spoolDir,
                 Duration.ofSeconds(drainSeconds),
-                maxSpoolMb << 20,
+                maxSpoolBytes,
                 l.value("signalPilotUrl", "signalpilot.url", "SIGNALPILOT_URL", null),
                 l.value(null, "signalpilot.token", "SIGNALPILOT_TOKEN", null),
                 l.value(null, "signalpilot.namespace", null, null),

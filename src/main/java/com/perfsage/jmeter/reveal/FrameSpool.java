@@ -11,14 +11,20 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -38,6 +44,8 @@ public final class FrameSpool {
     static final String MANIFEST = "manifest.json";
     static final String MANIFEST_SCHEMA = "perfsage.reveal-listener.spool/1";
     static final String LOCK = ".lock";
+    private static final Set<Path> HELD = ConcurrentHashMap.newKeySet();
+    private static final boolean WINDOWS = System.getProperty("os.name", "").startsWith("Windows");
     private static final Pattern FRAME = Pattern.compile("frame-(\\d{12})\\.ndjson\\.gz");
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -47,51 +55,79 @@ public final class FrameSpool {
     private long pendingBytes;
     private final FileChannel lockChannel;
     private final FileLock lock;
+    private final Path heldKey;
 
     private FrameSpool(Path dir, ObjectNode manifest) throws IOException {
         this.dir = dir;
         this.manifest = manifest;
-        FileChannel ch = FileChannel.open(dir.resolve(LOCK), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-        FileLock l;
+        Path key = dir.toRealPath();
+        // On POSIX a process loses its lock when it closes any handle on the file, so this JVM never opens
+        // a second handle on a lock it holds: HELD answers for its own spools.
+        if (!HELD.add(key)) {
+            throw new IOException("Spool " + dir + " is in use by a running test or replay");
+        }
+        FileChannel ch = null;
+        FileLock l = null;
         try {
+            ch = FileChannel.open(dir.resolve(LOCK), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
             l = ch.tryLock();
-        } catch (OverlappingFileLockException e) {
-            l = null;
-        } catch (IOException e) {
-            ch.close();
-            throw new IOException("Cannot lock spool " + dir + ": " + e.getMessage(), e);
+        } catch (IOException | OverlappingFileLockException e) {
+            HELD.remove(key);
+            if (ch != null) {
+                ch.close();
+            }
+            throw new IOException("Cannot lock spool " + dir + ": " + e, e);
         }
         if (l == null) {
+            HELD.remove(key);
             ch.close();
             throw new IOException("Spool " + dir + " is in use by a running test or replay");
         }
+        this.heldKey = key;
         this.lockChannel = ch;
         this.lock = l;
     }
 
-    /** True when another open spool (in this or another process) holds the lock on {@code dir}. */
+    /** True when an open spool in this JVM or another process holds the lock on {@code dir}. */
     public static boolean inUse(Path dir) throws IOException {
-        Path lockFile = dir.resolve(LOCK);
-        if (!Files.exists(lockFile)) {
+        Path key;
+        try {
+            key = dir.toRealPath();
+        } catch (NoSuchFileException e) {
             return false;
         }
-        try (FileChannel ch = FileChannel.open(lockFile, StandardOpenOption.WRITE)) {
+        // Reserving the key keeps this JVM from locking the spool while the probe's handle is open.
+        if (!HELD.add(key)) {
+            return true;
+        }
+        try (FileChannel ch = FileChannel.open(dir.resolve(LOCK), StandardOpenOption.WRITE)) {
             FileLock l = ch.tryLock();
             if (l == null) {
                 return true;
             }
             l.release();
             return false;
+        } catch (NoSuchFileException e) {
+            return false;
         } catch (OverlappingFileLockException e) {
             return true;
+        } finally {
+            HELD.remove(key);
         }
     }
 
     /** Releases the lock; the frames and the manifest stay on disk. */
     public synchronized void close() throws IOException {
         if (lockChannel.isOpen()) {
-            lock.release();
-            lockChannel.close();
+            try {
+                lock.release();
+            } finally {
+                try {
+                    lockChannel.close();
+                } finally {
+                    HELD.remove(heldKey);
+                }
+            }
         }
     }
 
@@ -108,17 +144,21 @@ public final class FrameSpool {
         m.put("finish_requested", false);
         m.set("run_context", JSON.readTree(runContextJson));
         FrameSpool spool = new FrameSpool(dir, m);
-        try (Stream<Path> s = Files.list(dir)) {
-            for (Path p : (Iterable<Path>) s::iterator) {
-                Matcher fm = FRAME.matcher(p.getFileName().toString());
-                if (fm.matches()) {
-                    spool.close();
-                    throw new IOException("Spool directory " + dir + " already holds frames from an earlier run with run_id "
-                            + runId + "; replay or remove it before reusing the run id");
+        try {
+            try (Stream<Path> s = Files.list(dir)) {
+                for (Path p : (Iterable<Path>) s::iterator) {
+                    Matcher fm = FRAME.matcher(p.getFileName().toString());
+                    if (fm.matches()) {
+                        throw new IOException("Spool directory " + dir + " already holds frames from an earlier run with run_id "
+                                + runId + "; replay or remove it before reusing the run id");
+                    }
                 }
             }
+            spool.saveManifest();
+        } catch (IOException | RuntimeException e) {
+            spool.close();
+            throw e;
         }
-        spool.saveManifest();
         return spool;
     }
 
@@ -138,6 +178,9 @@ public final class FrameSpool {
                     spool.pendingBytes += size;
                 }
             }
+        } catch (IOException | RuntimeException e) {
+            spool.close();
+            throw e;
         }
         return spool;
     }
@@ -148,9 +191,25 @@ public final class FrameSpool {
         if (!Files.isDirectory(root)) {
             return out;
         }
-        try (Stream<Path> s = Files.walk(root, 3)) {
-            s.filter(p -> p.getFileName().toString().equals(MANIFEST)).map(Path::getParent).sorted().forEach(out::add);
-        }
+        // Other processes delete finished spools under the same root at any time; skip what disappears.
+        Files.walkFileTree(root, Set.of(), 3, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                if (file.getFileName().toString().equals(MANIFEST)) {
+                    out.add(file.getParent());
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException e) throws IOException {
+                if (e instanceof NoSuchFileException) {
+                    return FileVisitResult.CONTINUE;
+                }
+                throw e;
+            }
+        });
+        out.sort(null);
         return out;
     }
 
@@ -167,21 +226,14 @@ public final class FrameSpool {
         return dir.resolve(String.format("frame-%012d.ndjson.gz", seq));
     }
 
-    /** Durably stores frame {@code seq} (write and sync a temporary file, then rename). */
+    /** Durably stores frame {@code seq} (write and sync a temporary file, rename it, sync the directory). */
     public synchronized void write(long seq, byte[] gz) throws IOException {
-        Path tmp = dir.resolve(String.format("frame-%012d.tmp", seq));
-        try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
-                StandardOpenOption.WRITE)) {
-            ByteBuffer buf = ByteBuffer.wrap(gz);
-            while (buf.hasRemaining()) {
-                ch.write(buf);
-            }
-            ch.force(true);
-        }
         try {
-            Files.move(tmp, framePath(seq), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(tmp, framePath(seq), StandardCopyOption.REPLACE_EXISTING);
+            writeDurably(String.format("frame-%012d.tmp", seq), framePath(seq), gz);
+        } catch (IOException e) {
+            // A frame that is not tracked as pending must not stay behind for a later replay to send.
+            Files.deleteIfExists(framePath(seq));
+            throw e;
         }
         Long old = pending.put(seq, (long) gz.length);
         pendingBytes += gz.length - (old == null ? 0 : old);
@@ -247,6 +299,21 @@ public final class FrameSpool {
         saveManifest();
     }
 
+    /** Reads the manifest of a spool that is not open: true when it records a run that Reveal lost. */
+    public static boolean recordsLostRun(Path dir) throws IOException {
+        return JSON.readTree(dir.resolve(MANIFEST).toFile()).path("run_lost").asBoolean(false);
+    }
+
+    /** True once Reveal lost the live run after acknowledging frames; replay cannot complete it. */
+    public synchronized boolean runLost() {
+        return manifest.path("run_lost").asBoolean(false);
+    }
+
+    public synchronized void markRunLost() throws IOException {
+        manifest.put("run_lost", true);
+        saveManifest();
+    }
+
     public synchronized boolean finishRequested() {
         return manifest.path("finish_requested").asBoolean(false);
     }
@@ -265,12 +332,22 @@ public final class FrameSpool {
             throw new IOException("Refusing to delete spool " + dir + ": " + pending.size()
                     + " pending frame(s) have not been acknowledged by Reveal");
         }
-        close();
-        try (Stream<Path> s = Files.walk(dir)) {
-            for (Path p : s.sorted(Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(p);
+        // The manifest goes first, while the lock is still held, so no replay can pick up a finished spool.
+        Path lockFile = dir.resolve(LOCK);
+        try {
+            Files.deleteIfExists(dir.resolve(MANIFEST));
+            try (Stream<Path> s = Files.walk(dir)) {
+                for (Path p : s.sorted(Comparator.reverseOrder()).toList()) {
+                    if (!p.equals(dir) && !p.equals(lockFile)) {
+                        Files.deleteIfExists(p);
+                    }
+                }
             }
+        } finally {
+            close();
         }
+        Files.deleteIfExists(lockFile);
+        Files.deleteIfExists(dir);
         pending.clear();
         pendingBytes = 0;
         Path runDir = dir.getParent();
@@ -282,12 +359,29 @@ public final class FrameSpool {
     }
 
     private void saveManifest() throws IOException {
-        Path tmp = dir.resolve(MANIFEST + ".tmp");
-        Files.write(tmp, JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(manifest));
+        writeDurably(MANIFEST + ".tmp", dir.resolve(MANIFEST), JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(manifest));
+    }
+
+    private void writeDurably(String tmpName, Path target, byte[] data) throws IOException {
+        Path tmp = dir.resolve(tmpName);
+        try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+                StandardOpenOption.WRITE)) {
+            ByteBuffer buf = ByteBuffer.wrap(data);
+            while (buf.hasRemaining()) {
+                ch.write(buf);
+            }
+            ch.force(true);
+        }
         try {
-            Files.move(tmp, dir.resolve(MANIFEST), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException e) {
-            Files.move(tmp, dir.resolve(MANIFEST), StandardCopyOption.REPLACE_EXISTING);
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+        if (!WINDOWS) {
+            // Makes the rename itself durable; Windows cannot open a directory as a channel.
+            try (FileChannel d = FileChannel.open(dir, StandardOpenOption.READ)) {
+                d.force(true);
+            }
         }
     }
 }

@@ -73,6 +73,20 @@ class StreamingAggregatorTest {
     }
 
     @Test
+    void steadyStateNeverStartsBeforeTheFirstRequest() {
+        StreamingAggregator agg = new StreamingAggregator();
+        // The first 5 s bucket is 90 % full, so it qualifies as steady state although it starts before the run.
+        for (int i = 0; i < 600; i++) {
+            agg.add("flat", T0 + 500 + i * 100L, 10, true, null);
+        }
+        RunWindow w = agg.window();
+        assertEquals(T0 + 500, w.startMs());
+        assertEquals(w.startMs(), w.steadyStartMs(), "flat load has no warmup");
+        WindowStats ss = agg.stats("flat", SloWindow.STEADY_STATE);
+        assertEquals(agg.stats("flat", SloWindow.FULL).throughputRps(), ss.throughputRps(), 1e-9);
+    }
+
+    @Test
     void warmupIsCappedAtHalfTheDuration() {
         StreamingAggregator agg = new StreamingAggregator();
         for (int i = 0; i < 10; i++) {

@@ -30,11 +30,11 @@ the `perfsage.slo.*` properties are unchanged.
 - Live push to Reveal (`-Jreveal.url`, token from `REVEAL_TOKEN` or `reveal.token` in `user.properties`):
   - Frames are gzip NDJSON, sent once per second, with sequence numbers and a producer id that is
     unique for each listener (`<host>-<pid>-<random>`).
-  - Every frame is spooled to disk (fsync, then an atomic rename) before it is sent, and the spool is
-    locked while in use.
+  - Every frame is spooled to disk before it is sent: the file and the manifest are synced, renamed
+    atomically, and the directory is synced (except on Windows). The spool is locked while in use.
   - Retries use jittered backoff, and 429 honours `Retry-After`.
   - A run that returns 404 is created again only if Reveal has not acknowledged any frame yet.
-    Otherwise the loss is reported.
+    Otherwise the loss is reported and recorded in the spool, so a replay does not try to complete that run.
   - If delivery does not finish within `drainTimeoutSeconds`, the frames stay in the spool and the
     log prints a `java -jar` replay command.
   - `-Jreveal.honorAbort=true` stops the test when Reveal answers with `abort`. On an RMI controller it
@@ -48,7 +48,7 @@ the `perfsage.slo.*` properties are unchanged.
 - In RMI distributed tests, each record's generator is the injector (`host:port`). Independent JMeter
   processes can share one Reveal run with `-Jreveal.runId`.
 - Invalid configuration prints an error naming the property and the value, and makes non-GUI JMeter exit
-  with status 1. JMeter skips the test when a listener's setup fails, and would otherwise exit with 0.
+  with status 1. It is detected before the spool is created or any network call is made. JMeter skips the test when a listener's setup fails, and would otherwise exit with 0.
 - JSON report fields `run`, `reveal` and `signalPilot`; the report `version` is `1.1.0`.
 - Listener parameters `apdexThresholdMs`, `perfsageYaml`, `environment`, `scenario`, `revealUrl`,
   `honorAbort`, `drainTimeoutSeconds`, `spoolDir` and `signalPilotUrl`.
