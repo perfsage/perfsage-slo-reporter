@@ -1,20 +1,27 @@
 [
   {
     "id": "perfsage-slo-reporter",
-    "name": "PerfSage SLO Reporter",
-    "description": "A JMeter plugin by PerfSage for SLO-based reporting and performance analysis.",
+    "name": "Reveal Listener for JMeter (PerfSage SLO Reporter)",
+    "description": "Backend Listener that checks SLOs (p95/p99, error rate, throughput, Apdex) from perfsage.yaml or properties in bounded memory, writes JSON/HTML/Markdown/PDF reports, and can stream every sample live to PerfSage Reveal with an offline spool.",
     "screenshotUrl": "https://raw.githubusercontent.com/perfsage/perfsage-slo-reporter/main/blog/images/perfsage-slo-report-sample.png",
     "helpUrl": "https://github.com/perfsage/perfsage-slo-reporter/blob/main/README.md",
     "vendor": "perfsage.com",
     "markerClass": "com.perfsage.jmeter.SLOAnalysisListener",
     "componentClasses": [
       "com.perfsage.jmeter.SLOAnalysisListener",
+      "com.perfsage.jmeter.RevealListener",
       "com.perfsage.jmeter.SLOReporter"
     ],
     "versions": {
       "0.1.0": {
         "downloadUrl": "https://github.com/perfsage/perfsage-slo-reporter/releases/download/v0.1.0/perfsage-slo-reporter-0.1.0.jar",
         "changes": "Initial public release",
+        "libs": {},
+        "depends": []
+      },
+      "1.0.0": {
+        "downloadUrl": "https://github.com/perfsage/perfsage-slo-reporter/releases/download/v1.0.0/perfsage-slo-reporter-1.0.0.jar",
+        "changes": "Reveal Listener for JMeter: bounded-memory streaming aggregation, SLOs from perfsage.yaml (percentile method and window) and perfsage.slo.* properties, optional live push to Reveal with spool and replay, Run Context and SignalPilot start/end. Existing class names and parameters keep working.",
         "libs": {},
         "depends": []
       }

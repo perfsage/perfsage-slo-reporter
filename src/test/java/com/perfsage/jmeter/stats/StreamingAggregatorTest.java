@@ -44,6 +44,18 @@ class StreamingAggregatorTest {
     }
 
     @Test
+    void fullWindowReportsExactMinAndMax() {
+        StreamingAggregator agg = new StreamingAggregator();
+        agg.add("a", T0, 7, true, null);
+        agg.add("a", T0 + 1, 70_000, true, null);
+        agg.add("a", T0 + 2, 3, false, "boom");
+        WindowStats full = agg.stats("a", SloWindow.FULL);
+        assertEquals(3.0, full.minMs());
+        assertEquals(70_000.0, full.maxMs());
+        assertTrue(Double.isNaN(WindowStats.empty(SloWindow.FULL).minMs()));
+    }
+
+    @Test
     void warmupIsCappedAtHalfTheDuration() {
         StreamingAggregator agg = new StreamingAggregator();
         for (int i = 0; i < 10; i++) {

@@ -30,21 +30,21 @@ import java.util.zip.GZIPInputStream;
  * In-process implementation of the Reveal live-run protocol (perfsage-spec protocols.md section 2)
  * that keeps state across {@link #stop()} / {@link #start()}, like a server with durable storage.
  */
-final class RevealStub {
+public final class RevealStub {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    final Map<String, JsonNode> runContexts = new ConcurrentHashMap<>();
+    public final Map<String, JsonNode> runContexts = new ConcurrentHashMap<>();
     /** live id -> producer -> seq -> lines. */
-    final Map<String, Map<String, TreeMap<Long, List<String>>>> frames = new ConcurrentHashMap<>();
-    final Map<String, Integer> finishCalls = new ConcurrentHashMap<>();
-    final List<String> authHeaders = Collections.synchronizedList(new ArrayList<>());
-    final AtomicInteger frameRequests = new AtomicInteger();
-    final AtomicInteger duplicateFrames = new AtomicInteger();
-    volatile int throttleEveryNth;
-    volatile int statusOverride;
-    volatile long abortAfterFrames = -1;
-    volatile long responseDelayMs;
+    public final Map<String, Map<String, TreeMap<Long, List<String>>>> frames = new ConcurrentHashMap<>();
+    public final Map<String, Integer> finishCalls = new ConcurrentHashMap<>();
+    public final List<String> authHeaders = Collections.synchronizedList(new ArrayList<>());
+    public final AtomicInteger frameRequests = new AtomicInteger();
+    public final AtomicInteger duplicateFrames = new AtomicInteger();
+    public volatile int throttleEveryNth;
+    public volatile int statusOverride;
+    public volatile long abortAfterFrames = -1;
+    public volatile long responseDelayMs;
 
     private final int port;
     private HttpServer server;
@@ -53,7 +53,7 @@ final class RevealStub {
         this.port = port;
     }
 
-    static RevealStub startOnFreePort() throws IOException {
+    public static RevealStub startOnFreePort() throws IOException {
         int p;
         try (ServerSocket probe = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             p = probe.getLocalPort();
@@ -63,12 +63,12 @@ final class RevealStub {
         return stub;
     }
 
-    String url() {
+    public String url() {
         return "http://127.0.0.1:" + port;
     }
 
     /** Binds the fixed port, retrying for a few seconds while the previous socket is released. */
-    synchronized void start() throws IOException {
+    public synchronized void start() throws IOException {
         long deadline = System.currentTimeMillis() + 10_000;
         while (true) {
             try {
@@ -91,7 +91,7 @@ final class RevealStub {
         server.start();
     }
 
-    synchronized void stop() {
+    public synchronized void stop() {
         if (server != null) {
             server.stop(0);
             server = null;
@@ -99,7 +99,7 @@ final class RevealStub {
     }
 
     /** All records received, de-duplicated by (producer, seq), in delivery order. */
-    List<String> records(String liveId) {
+    public List<String> records(String liveId) {
         List<String> out = new ArrayList<>();
         Map<String, TreeMap<Long, List<String>>> byProducer = frames.getOrDefault(liveId, Map.of());
         for (TreeMap<Long, List<String>> seqs : byProducer.values()) {
@@ -110,7 +110,7 @@ final class RevealStub {
         return out;
     }
 
-    String onlyLiveId() {
+    public String onlyLiveId() {
         if (runContexts.size() != 1) {
             throw new IllegalStateException("expected exactly one live run, got " + runContexts.keySet());
         }

@@ -50,6 +50,19 @@ class VersionProbeTest {
     }
 
     @Test
+    void networkFailuresNameTheExceptionAndTheRedactedUrl() throws Exception {
+        int port;
+        try (java.net.ServerSocket probe = new java.net.ServerSocket(0)) {
+            port = probe.getLocalPort();
+        }
+        String url = "http://user:pw@127.0.0.1:" + port + "/version?key=secret";
+        IOException e = assertThrows(IOException.class, () -> VersionProbe.fetch(url, "$.v", Duration.ofSeconds(2)));
+        assertTrue(e.getMessage().contains("ConnectException"), e.getMessage());
+        assertTrue(e.getMessage().contains("127.0.0.1:" + port + "/version"), e.getMessage());
+        assertTrue(!e.getMessage().contains("secret") && !e.getMessage().contains("pw@"), e.getMessage());
+    }
+
+    @Test
     void redactsCredentialsInUrls() {
         assertEquals("https://***@host/x", VersionProbe.redact("https://user:secret@host/x?token=abc"));
         assertEquals("http://host:8080/v", VersionProbe.redact("http://host:8080/v"));

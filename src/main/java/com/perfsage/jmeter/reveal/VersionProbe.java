@@ -31,6 +31,9 @@ public final class VersionProbe {
         HttpResponse<byte[]> resp;
         try {
             resp = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
+        } catch (IOException e) {
+            throw new IOException("Version probe " + redact(url) + " failed: " + e.getClass().getSimpleName()
+                    + (e.getMessage() == null ? "" : ": " + e.getMessage()), e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("Version probe " + redact(url) + " was interrupted", e);

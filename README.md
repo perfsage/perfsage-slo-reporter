@@ -1,138 +1,207 @@
-# PerfSage SLO Reporter
+# Reveal Listener for JMeter
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](https://opensource.org/licenses/MIT)
 [![CI Build](https://img.shields.io/github/actions/workflow/status/perfsage/perfsage-slo-reporter/ci.yml?branch=main&style=flat-square&logo=github)](https://github.com/perfsage/perfsage-slo-reporter/actions)
 [![Java](https://img.shields.io/badge/Java-17+-orange.svg?style=flat-square&logo=openjdk)](https://openjdk.org/)
-[![Maven Central](https://img.shields.io/badge/Maven%20Central-Coming%20Soon-blue.svg?style=flat-square)](https://search.maven.org/search?q=com.perfsage)
 [![PerfSage](https://img.shields.io/badge/PerfSage-Website-purple?style=for-the-badge)](https://perfsage.com)
 
-> **AI-powered SLO compliance reporter for Apache JMeter.** Automatically analyze test results and generate intelligent performance reports.
+> **SLO verdicts for every JMeter run, and live results in [Reveal](https://github.com/perfsage/reveal).**
+> Formerly *PerfSage SLO Reporter*: same artifact, same class names, same `perfsage.slo.*` properties.
 
----
+Reveal Listener is a JMeter Backend Listener. It does two things:
 
-## What is PerfSage SLO Reporter?
+- **Offline (default).** It checks every sample against your SLOs, using memory that stays bounded
+  however long the run is. At the end it writes JSON, HTML and Markdown reports (and PDF if enabled),
+  prints a verdict, and can fail the JMeter process in CI.
+- **Live, when you set a Reveal URL.** It streams every sample to Reveal once per second. If Reveal
+  cannot be reached, it spools to disk and replays later, so each sample arrives exactly once. It
+  sends a Run Context (thread groups, plan hash, CI, release), and can tell SignalPilot when the
+  test starts and ends.
 
-PerfSage SLO Reporter is a JMeter plugin that bridges the gap between raw performance test data and actionable insights. Instead of manually exporting JMeter results to spreadsheets and spending hours analyzing them, this plugin automatically evaluates your test results against defined SLO thresholds and generates professional reports with AI-enhanced recommendations.
+All connections are outbound. Nothing listens on a port.
 
-## Features
+## Install
 
-| Feature | Description |
-|---------|-------------|
-| SLO Threshold Definition | Define response time, error rate, and throughput SLOs |
-| Automatic Compliance Checking | Real-time evaluation during test execution |
-| Anomaly-style insights | Heuristic notes on tails, errors, and spikes (statistical v1; optional LLM hints are future/BYOK) |
-| Smart Report Generation | HTML (Chart.js dashboard), Markdown, optional PDF next to JSON |
-| CI/CD Integration | Exit with non-zero code on SLO violations |
-| Slack/Email Notifications | Automated alerts for test failures |
-| Trend Analysis | Compare results across multiple test runs |
-
-## Quick Start
-
-### 1. Installation
-
-**Option A — JMeter Plugins Manager (custom repository)**
-
-Plugins Manager does **not** expose an “Add repository” button. You add extra catalog URLs with the JMeter property **`jpgc.repo.address`** ([official docs](https://jmeter-plugins.org/wiki/PluginsManager/)).
-
-1. Edit **`$JMETER_HOME/bin/user.properties`** (create it if missing).
-2. Append this repo’s descriptor after the default catalog, separated by **`;`**:
-
-   ```properties
-   jpgc.repo.address=https://jmeter-plugins.org/repo/;https://raw.githubusercontent.com/perfsage/perfsage-slo-reporter/main/repo/perfsage-plugins.json
-   ```
-
-3. Restart JMeter, open **Options → Plugins Manager**, find **PerfSage SLO Reporter** on the **Available Plugins** tab, install, apply changes, restart if prompted.
-
-Optional: after you enable [GitHub Pages](https://docs.github.com/pages) for this repository, you can use  
-`https://perfsage.github.io/perfsage-slo-reporter/repo/perfsage-plugins.json` instead of the `raw.githubusercontent.com` URL (same JSON).
-
-**Option B — GitHub Releases (prebuilt JAR)**
-
-```bash
-VERSION=0.1.0
-curl -fsSL -o perfsage-slo-reporter.jar \
-  "https://github.com/perfsage/perfsage-slo-reporter/releases/download/v${VERSION}/perfsage-slo-reporter-${VERSION}.jar"
-cp perfsage-slo-reporter.jar "$JMETER_HOME/lib/ext/"
-```
-
-**Option C — Build from source**
-
-```bash
-git clone https://github.com/perfsage/perfsage-slo-reporter.git
-cd perfsage-slo-reporter
-mvn clean package
-VERSION=$(mvn -q -DforceStdout help:evaluate -Dexpression=project.version)
-cp "target/perfsage-slo-reporter-${VERSION}.jar" "$JMETER_HOME/lib/ext/"
-```
-
-Use **Backend Listener** implementation class `com.perfsage.jmeter.SLOAnalysisListener` in your test plan (see [SETUP.md](SETUP.md)).
-
-### 2. Configure SLOs
-
-Add to your `$JMETER_HOME/bin/user.properties`:
+**Plugins Manager.** Add this repository's catalog to `$JMETER_HOME/bin/user.properties`, restart
+JMeter, then install **Reveal Listener for JMeter** from *Options → Plugins Manager → Available Plugins*:
 
 ```properties
-perfsage.slo.enabled=true
-perfsage.slo.response.name=Response Time
-perfsage.slo.response.unit=ms
-perfsage.slo.response.operator=lte
-perfsage.slo.response.threshold=500
-perfsage.slo.response.percentile=95
-
-perfsage.slo.error.name=Error Rate
-perfsage.slo.error.unit=percent
-perfsage.slo.error.operator=lte
-perfsage.slo.error.threshold=1.0
+jpgc.repo.address=https://jmeter-plugins.org/repo/;https://raw.githubusercontent.com/perfsage/perfsage-slo-reporter/main/repo/perfsage-plugins.json
 ```
 
-### 3. Run Your Tests
+**Release JAR.**
 
 ```bash
-jmeter -n -t your-test.jmx -l results.jtl
+VERSION=1.0.0
+curl -fsSL -o "$JMETER_HOME/lib/ext/perfsage-slo-reporter-${VERSION}.jar" \
+  "https://github.com/perfsage/perfsage-slo-reporter/releases/download/v${VERSION}/perfsage-slo-reporter-${VERSION}.jar"
 ```
 
-After the run, open **`slo-report.html`** in a browser (same directory as `slo-report.json`). Non-GUI mode has no live Swing dashboard; the HTML file is the visual report.
+Remove any older `perfsage-slo-reporter-*.jar` from `lib/ext` first.
+
+**From source:** `mvn -B clean verify`, then copy `target/perfsage-slo-reporter-1.0.0.jar` to `$JMETER_HOME/lib/ext/`.
+
+Requirements: Java 17+ and JMeter 5.6+.
+
+## Add it to a test plan
+
+Add **Listener → Backend Listener**. Set the implementation to `com.perfsage.jmeter.RevealListener`.
+`com.perfsage.jmeter.SLOAnalysisListener` is the same class under its 0.1 name; existing plans keep working.
+
+Set `sampleresult.timestamp.start=true` in `user.properties` (or pass `-Jsampleresult.timestamp.start=true`)
+so that timestamps are request starts, as Reveal expects.
+
+## SLOs
+
+The listener uses the first of these sources that is present:
+
+1. **`perfsage.yaml`.** The listener uses the file named by the `perfsageYaml` parameter, the
+   `-Jperfsage.yaml=` property or `PERFSAGE_YAML`. Otherwise it uses `perfsage.yaml` next to the `.jmx`,
+   if there is one. The file follows the PerfSage `perfsage.yaml` 0.1 schema. Each SLO names
+   its percentile method and window:
+
+   ```yaml
+   version: "0.1"
+   project: shop
+   scenarios:
+     - name: checkout-200u
+       tool: jmeter
+       plan: checkout.jmx
+       load_profile: { declared_model: closed }
+   environments:
+     - name: staging
+       base_url: https://staging.shop.example
+       k8s: { namespace: shop }
+       version_probe: { url: https://staging.shop.example/version, json_path: $.build.version }
+   slos:
+     - { name: checkout-p95, label: "POST /checkout", metric: p95, threshold: 800, comparison: lte,
+         percentile_method: nearest-rank, window: steady-state }
+     - { name: errors, label: "*", metric: error_rate_pct, threshold: 1, comparison: lte }
+     - { name: rps, label: "*", metric: throughput_rps, threshold: 50, comparison: gte }
+   integrations:
+     reveal: { url: https://reveal.internal:8080 }
+   ```
+
+   Metrics: `p50`, `p90`, `p95`, `p99`, `error_rate_pct`, `throughput_rps`, `apdex`. Windows: `steady-state`
+   (default; uses Reveal's warmup rule) and `full`. The environment is picked with `-Jperfsage.environment=`,
+   or is the only one defined. The scenario is picked with `-Jperfsage.scenario=`, or is the one whose
+   `plan` matches the `.jmx` file name.
+2. **`perfsage.slo.*` properties** (the 0.1 format; see [samples/slo.properties](samples/slo.properties)).
+   Each rule may now also set `label`, `method` (`nearest-rank` by default) and `window` (`full` by default).
+3. **Listener parameters** `percentileThreshold`, `latencyThresholdMs`, `successRateTargetPercent` and `targetRps`.
+   These give a latency SLO for each label, plus throughput and availability SLOs, as in 0.1.
+
+Percentiles of the whole run are exact below 65.5 s. Steady-state percentiles are within 0.5 %.
+Measured accuracy and memory figures are in [docs/percentiles.md](docs/percentiles.md).
+
+`-Jperfsage.slo.exit.on.failure=true` makes non-GUI JMeter exit with status 1 when any SLO fails.
+The results file is complete before the exit.
+Invalid configuration also makes non-GUI JMeter exit with status 1. The message names the property
+and the value. JMeter skips the test in that case.
+
+## Live push to Reveal
+
+```bash
+export REVEAL_TOKEN=...            # never put tokens in the .jmx
+jmeter -n -t checkout.jmx -l results.jtl -Jreveal.url=https://reveal.internal:8080
+```
+
+- The listener batches samples into gzip NDJSON frames once per second. Each frame has a sequence
+  number and the producer id (`<host>-<pid>`). The listener calls Reveal from its own threads;
+  sampler threads never wait for the network.
+- A frame is written to the spool before it is sent, and deleted only after Reveal acknowledges it.
+  On a network error, 5xx or 408, the listener retries with jittered backoff, and on 429 it waits for
+  `Retry-After`. If the live run disappears (404), it creates the run again. Reveal ignores repeated
+  sequence numbers, so a retry never counts a sample twice.
+- When the test ends, the listener waits up to `drainTimeoutSeconds` (default 30) for the spool to
+  empty, then asks Reveal to finish the run. If Reveal is still unreachable, the frames stay in the
+  spool and the log prints the command that sends them later:
+
+  ```bash
+  REVEAL_TOKEN=... java -jar perfsage-slo-reporter-1.0.0.jar /tmp/perfsage-reveal-spool/<run>/<producer>
+  ```
+
+  The spool remembers the Reveal URL and the live run. Replay exits with status 0 once Reveal has
+  acknowledged every frame and finished the run, or with status 1 and keeps the spool otherwise.
+- `-Jreveal.honorAbort=true` stops the test when Reveal answers a frame with `abort` (for example, an
+  SLO breach in Reveal). It is off by default.
+- The Run Context (`perfsage.run-context/1.0`) records the thread groups (type, threads, ramp-up and
+  duration; target concurrency for the Concurrency Thread Group and target rate for the Arrivals Thread
+  Groups), the declared load model (closed, or open), the SHA-256 of the `.jmx`, the
+  CI provider, commit and build URL (GitHub Actions, GitLab, Jenkins, CircleCI, Azure Pipelines,
+  Buildkite), the release from the version probe or `-Jperfsage.release.version`, and the
+  Kubernetes namespace. It also records the source of each field.
+
+### Distributed tests
+
+- **JMeter remote (RMI) mode** (`-R host1,host2`). JMeter runs Backend Listeners on the controller,
+  which receives every injector's samples. Set the `reveal.*` properties with `-J` on the controller,
+  not with `-G`. Each record's generator (`g`) is the injector (`host:port`).
+- **Independent JMeter processes** (Kubernetes jobs, a CI matrix). Give every process the same
+  `-Jreveal.runId=<id>`. Each pushes as its own producer with its own sequence numbers into one
+  Reveal run. Point SignalPilot at only one of them.
+
+## SignalPilot
+
+With `-Jsignalpilot.url=https://signalpilot.internal` (token from `SIGNALPILOT_TOKEN`), the listener
+calls `POST /api/loadtest/runs` when the test starts and `/end` when it ends. It needs a Kubernetes
+namespace from `perfsage.yaml` (`environments[].k8s.namespace`) or from `-Jsignalpilot.namespace=`. If
+SignalPilot fails, the listener logs the error and the test continues. The analysis id goes into the report.
+
+## Configuration reference
+
+JMeter properties (`-J`, `user.properties`) override listener parameters, which override environment
+variables. Tokens come only from properties or environment variables, and are never logged or written
+to reports or the spool.
+
+| Listener parameter | Property | Environment | Default | Meaning |
+|--------------------|----------|-------------|---------|---------|
+| `perfsageYaml` | `perfsage.yaml` | `PERFSAGE_YAML` | `perfsage.yaml` next to the plan | SLO and project file |
+| `environment` | `perfsage.environment` | `PERFSAGE_ENVIRONMENT` | the only one | `perfsage.yaml` environment |
+| `scenario` | `perfsage.scenario` | `PERFSAGE_SCENARIO` | matched by plan | `perfsage.yaml` scenario |
+| — | `perfsage.project` | `PERFSAGE_PROJECT` | from `perfsage.yaml` | Project name |
+| — | `perfsage.release.version` | `PERFSAGE_RELEASE_VERSION` | version probe | Release under test |
+| — | `perfsage.versionProbe.url`, `perfsage.versionProbe.jsonPath` | — | from `perfsage.yaml` | Release probe override |
+| `revealUrl` | `reveal.url` | `REVEAL_URL` | none: offline | Reveal base URL |
+| — | `reveal.token` | `REVEAL_TOKEN` | none | Reveal bearer token |
+| — | `reveal.runId` | `PERFSAGE_RUN_ID` | a new ULID | Shared run id for several processes |
+| — | `reveal.producer` | — | `<host>-<pid>` | Producer id |
+| `honorAbort` | `reveal.honorAbort` | — | `false` | Stop the test when Reveal says abort |
+| `drainTimeoutSeconds` | `reveal.drainTimeoutSeconds` | — | `30` | Wait for delivery at the end of the test |
+| `spoolDir` | `reveal.spoolDir` | — | `$TMPDIR/perfsage-reveal-spool` | Spool root |
+| — | `reveal.spool.maxMb` | — | `1024` | Spool limit; beyond it frames are dropped and counted |
+| `signalPilotUrl` | `signalpilot.url` | `SIGNALPILOT_URL` | none | SignalPilot base URL |
+| — | `signalpilot.token` | `SIGNALPILOT_TOKEN` | none | SignalPilot bearer token |
+| — | `signalpilot.namespace` | — | from `perfsage.yaml` | Kubernetes namespace |
+| `apdexThresholdMs` | `perfsage.apdexThresholdMs` | — | `500` | Apdex T |
+| `outputDir`, `outputFile` | `perfsage.slo.report.dir` | — | working dir, `slo-report.json` | Report location (`${JMETER_HOME}`, system properties and env vars are expanded) |
+| `generateHtml`, `generateMarkdown`, `generatePdf` | `perfsage.slo.report.format` | — | `true`, `true`, `false` | Report formats (`json,html,markdown,pdf`) |
+| — | `perfsage.slo.enabled` | — | `true` | Evaluate SLOs |
+| — | `perfsage.slo.exit.on.failure` | — | `false` | Exit status 1 when an SLO fails (non-GUI) |
+| `percentileThreshold`, `latencyThresholdMs`, `successRateTargetPercent`, `targetRps` | — | — | `99`, `500`, `99`, `100` | Parameter SLOs (used when there is no other source) |
+
+`analysisWindowSeconds` is still accepted, but is ignored with a warning. Throughput is now samples
+divided by the run duration.
+
+The JSON report keeps the 0.1 fields (its `version` is now `1.1.0`). It adds `run` (ids, timeline,
+SLO source, releases), `reveal` (delivery counts, report id, spool directory if delivery did not
+finish) and `signalPilot`.
 
 ## Documentation
 
 | Document | Description |
 |----------|-------------|
-| [SETUP.md](SETUP.md) | Installation and verification guide |
-| [docs/jmeter-plugins-org-submission.md](docs/jmeter-plugins-org-submission.md) | Adding this plugin to the official jmeter-plugins.org catalog |
-| [CONFIG.md](CONFIG.md) | Configuration reference and options |
-| [EXAMPLES.md](EXAMPLES.md) | Practical examples and use cases |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | System design and architecture |
+| [docs/percentiles.md](docs/percentiles.md) | Percentile methods, windows, measured accuracy and memory |
+| [CONFIG.md](CONFIG.md) | `perfsage.slo.*` property format |
+| [SETUP.md](SETUP.md) | Installation and verification |
+| [EXAMPLES.md](EXAMPLES.md) | Examples |
+| [docs/jmeter-plugins-org-submission.md](docs/jmeter-plugins-org-submission.md) | Text for the jmeter-plugins.org catalog pull request |
 | [CHANGELOG.md](CHANGELOG.md) | Version history |
-| [PUBLISHING.md](PUBLISHING.md) | Publishing to Maven Central |
-
-## Sample Configurations
-
-Sample configuration files are available in the [`samples/`](samples/) directory:
-
-- [`samples/slo.properties`](samples/slo.properties) - Sample SLO configuration
-
-## Technology Stack
-
-- **Java 17+** - Core plugin implementation
-- **Apache JMeter** - Load testing framework
-- **Maven** - Build and dependency management
-- **GitHub Actions** - CI/CD pipeline
-
-## Requirements
-
-- Java Development Kit (JDK) 17 or higher
-- Apache Maven 3.8 or higher
-- Apache JMeter 5.6 or higher
-
-## Status
-
-This project is currently in active development. The core SLO evaluation engine and JMeter listener are being built. Track progress in [Issues](https://github.com/perfsage/perfsage-slo-reporter/issues).
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) for details.
+MIT, free forever. See [LICENSE](LICENSE).
 
 ---
 
-**PerfSage** - AI-Powered Performance Engineering | [perfsage.com](https://perfsage.com) | hello@perfsage.com
+**PerfSage**: [perfsage.com](https://perfsage.com) | hello@perfsage.com

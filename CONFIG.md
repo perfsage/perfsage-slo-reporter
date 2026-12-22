@@ -1,140 +1,80 @@
 # Configuration Reference
 
-PerfSage SLO Reporter can be configured via JMeter properties file (`user.properties`) or programmatically through the listener GUI.
+Reveal Listener for JMeter reads its SLOs from the first source that is present:
 
-## Configuration Methods
+1. `perfsage.yaml` (see [README.md](README.md#slos)),
+2. the `perfsage.slo.*` JMeter properties described here,
+3. the listener parameters `percentileThreshold`, `latencyThresholdMs`, `successRateTargetPercent` and `targetRps`.
 
-### 1. Properties File
+The full table of listener parameters, properties and environment variables is in
+[README.md](README.md#configuration-reference).
 
-Edit your `$JMETER_HOME/bin/user.properties` file:
+## `perfsage.slo.*` properties
+
+Put them in `$JMETER_HOME/bin/user.properties`, in a file passed with `-q`, or on the command line with `-J`:
 
 ```properties
-# PerfSage SLO Reporter Configuration
-
 # Global settings
 perfsage.slo.enabled=true
 perfsage.slo.report.format=html,json
 perfsage.slo.report.dir=${JMETER_HOME}/reports
 perfsage.slo.exit.on.failure=false
 
-# SLO Definition: Response Time
-perfsage.slo.responseTime.name=Homepage Response Time
-perfsage.slo.responseTime.unit=ms
-perfsage.slo.responseTime.operator=lte
-perfsage.slo.responseTime.threshold=500
-perfsage.slo.responseTime.percentile=95
+# SLO: p95 response time of one label
+perfsage.slo.checkout.name=Checkout Response Time
+perfsage.slo.checkout.label=POST /checkout
+perfsage.slo.checkout.unit=ms
+perfsage.slo.checkout.operator=lte
+perfsage.slo.checkout.threshold=500
+perfsage.slo.checkout.percentile=95
+perfsage.slo.checkout.method=nearest-rank
+perfsage.slo.checkout.window=steady-state
 
-# SLO Definition: Error Rate
+# SLO: error rate of the whole run
 perfsage.slo.errorRate.name=API Error Rate
 perfsage.slo.errorRate.unit=percent
 perfsage.slo.errorRate.operator=lte
 perfsage.slo.errorRate.threshold=1.0
 
-# SLO Definition: Throughput
+# SLO: throughput
 perfsage.slo.throughput.name=Throughput
 perfsage.slo.throughput.unit=tps
 perfsage.slo.throughput.operator=gte
-perfsage.slo.throughput.threshold=1000
+perfsage.slo.throughput.threshold=100
 ```
 
-### 2. Listener GUI
-
-Configure SLOs directly in the JMeter listener:
-
-1. Add `PerfSage SLO Reporter` listener to your test plan
-2. Click `Add SLO Rule` for each metric you want to track
-3. Configure name, unit, operator, threshold, and percentile
-
-## Configuration Properties
-
-### Global Properties
+### Global properties
 
 | Property | Default | Description |
 |----------|---------|-------------|
-| `perfsage.slo.enabled` | `true` | Enable/disable SLO reporting |
-| `perfsage.slo.report.format` | `html` | Comma-separated list: `html,json,csv` |
-| `perfsage.slo.report.dir` | `${JMETER_HOME}/reports` | Output directory for reports |
-| `perfsage.slo.exit.on.failure` | `false` | Exit with code 1 if any SLO fails (for CI/CD) |
+| `perfsage.slo.enabled` | `true` | Evaluate SLOs and write reports |
+| `perfsage.slo.report.format` | listener parameters (`json`, `html`, `markdown`) | Comma-separated: `json`, `html`, `markdown` (or `md`), `pdf` |
+| `perfsage.slo.report.dir` | listener parameter `outputDir` | Report directory. `${JMETER_HOME}`, system properties and environment variables are expanded; an unknown name is an error |
+| `perfsage.slo.exit.on.failure` | `false` | Non-GUI JMeter exits with status 1 when any SLO fails |
 
-### SLO Rule Properties
+### Rule properties
 
-Each SLO rule uses this naming pattern:
-`perfsage.slo.<rulename>.<property>`
+A rule is `perfsage.slo.<rule>.<key>`:
 
-| Property | Description | Example Values |
-|----------|-------------|----------------|
-| `name` | Human-readable SLO name | `Homepage Response Time` |
-| `unit` | Measurement unit | `ms`, `s`, `percent`, `tps`, `count` |
-| `operator` | Comparison operator | `lte` (≤), `lt` (<), `gte` (≥), `gt` (>), `eq` (=) |
-| `threshold` | Numeric threshold value | `500`, `1.0`, `1000` |
-| `percentile` | Percentile for response time (optional) | `90`, `95`, `99` |
+| Key | Required | Description |
+|-----|----------|-------------|
+| `name` | no (defaults to the rule id) | Human-readable name |
+| `unit` | no (`ms`) | `ms` or `s` (response time), `percent` (error rate), `tps` (throughput), `count` (failed samples) |
+| `operator` | no (`lte`) | `lte`, `lt`, `gte`, `gt`, `eq` |
+| `threshold` | yes | Number, in `unit` |
+| `percentile` | no | For `ms`/`s`: 1–100. Without it, the rule checks the mean response time |
+| `label` | no (`*`) | Sampler label, or `*` for the whole run |
+| `method` | no (`nearest-rank`) | `nearest-rank`, `linear` or `ddsketch` (see [docs/percentiles.md](docs/percentiles.md)) |
+| `window` | no (`full`) | `full` or `steady-state` |
 
-### Supported Units
+An invalid value stops the test at start-up with a message that names the property and the value. Non-GUI JMeter then exits
+with status 1.
 
-| Unit | Description | Valid For |
-|------|-------------|----------|
-| `ms` | Milliseconds | Response time |
-| `s` | Seconds | Response time |
-| `percent` | Percentage (0-100) | Error rate |
-| `tps` | Transactions per second | Throughput |
-| `count` | Raw count | Error count, request count |
-
-## Sample Configurations
-
-### Basic E-commerce SLOs
-
-```properties
-# 95th percentile response time under 1 second
-perfsage.slo.rt.name=Checkout Response Time
-perfsage.slo.rt.unit=ms
-perfsage.slo.rt.operator=lte
-perfsage.slo.rt.threshold=1000
-perfsage.slo.rt.percentile=95
-
-# Error rate below 0.1%
-perfsage.slo.err.name=Checkout Error Rate
-perfsage.slo.err.unit=percent
-perfsage.slo.err.operator=lte
-perfsage.slo.err.threshold=0.1
-
-# At least 100 TPS
-perfsage.slo.tps.name=Checkout Throughput
-perfsage.slo.tps.unit=tps
-perfsage.slo.tps.operator=gte
-perfsage.slo.tps.threshold=100
-```
-
-### CI/CD Mode
-
-```properties
-# Exit with failure code if SLOs are violated
-perfsage.slo.exit.on.failure=true
-
-# Generate JSON report for pipeline parsing
-perfsage.slo.report.format=json
-
-# Output to workspace directory
-perfsage.slo.report.dir=${user.dir}/test-results
-```
-
-## JMeter Integration
-
-### Using with JMeter CLI
+## CI/CD
 
 ```bash
-# Run with SLO reporting
-jmeter -n -t test-plan.jmx -Juser.properties=user.properties -l results.jtl
+jmeter -n -t perf-tests.jmx -l results.jtl -q ci.properties -Jperfsage.slo.exit.on.failure=true
 ```
 
-### Using in CI/CD Pipeline
-
-```yaml
-# GitHub Actions example
-- name: Run Performance Tests
-  run: |
-    jmeter -n -t perf-tests.jmx -l results.jtl -p user.properties
-    if [ $? -ne 0 ]; then
-      echo "SLO violations detected!"
-      exit 1
-    fi
-```
+JMeter's exit status is 1 when an SLO fails, after the results file and the reports have been written.
+The JSON report (`slo-report.json`) contains every evaluation for later parsing.

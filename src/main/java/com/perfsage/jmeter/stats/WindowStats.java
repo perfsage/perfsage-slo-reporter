@@ -79,6 +79,16 @@ public final class WindowStats {
         return meanMs;
     }
 
+    /** Smallest elapsed time (exact); NaN for empty or steady-state windows that exclude warmup. */
+    public double minMs() {
+        return exact == null || count == 0 ? Double.NaN : exact.min();
+    }
+
+    /** Largest elapsed time (exact); NaN for empty or steady-state windows that exclude warmup. */
+    public double maxMs() {
+        return exact == null || count == 0 ? Double.NaN : exact.max();
+    }
+
     /** Percentile {@code p} (0..100) using {@code method}; NaN when the window is empty. */
     public double percentile(double p, PercentileMethod method) {
         if (exact != null) {

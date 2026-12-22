@@ -25,6 +25,23 @@ class PerfsageYamlLoaderTest {
     }
 
     @Test
+    void theReadmeExampleLoads(@TempDir Path dir) throws Exception {
+        String readme = Files.readString(Path.of("README.md"));
+        int start = readme.indexOf("```yaml\n");
+        int end = readme.indexOf("```", start + 8);
+        assertTrue(start >= 0 && end > start, "README.md has no yaml example");
+        String yaml = readme.substring(start + 8, end).stripIndent();
+        Path file = dir.resolve("perfsage.yaml");
+        Files.writeString(file, yaml);
+        PerfsageProject p = PerfsageYamlLoader.load(file);
+        assertEquals("shop", p.project());
+        assertEquals(3, p.slos().size());
+        assertEquals("https://reveal.internal:8080", p.revealUrl());
+        assertEquals(PercentileMethod.NEAREST_RANK, p.slos().get(0).method());
+        assertEquals(SloWindow.STEADY_STATE, p.slos().get(0).window());
+    }
+
+    @Test
     void loadsTheFullSpecFixture() throws Exception {
         PerfsageProject p = PerfsageYamlLoader.load(fixture("valid/full.yaml"));
         assertEquals("checkout", p.project());
