@@ -6,11 +6,11 @@
 
     <groupId>com.perfsage</groupId>
     <artifactId>perfsage-slo-reporter</artifactId>
-    <version>0.1.1-SNAPSHOT</version>
+    <version>1.0.0</version>
     <packaging>jar</packaging>
 
-    <name>PerfSage SLO Reporter</name>
-    <description>AI-powered SLO compliance reporter for Apache JMeter. Automatically analyze test results and generate intelligent performance reports.</description>
+    <name>Reveal Listener for JMeter</name>
+    <description>Reveal Listener for JMeter (formerly PerfSage SLO Reporter): streaming SLO evaluation from perfsage.yaml and live push of every sample to a PerfSage Reveal server.</description>
     <url>https://github.com/perfsage/perfsage-slo-reporter</url>
 
     <licenses>
@@ -43,6 +43,19 @@
         <jackson.version>2.17.2</jackson.version>
     </properties>
 
+    <dependencyManagement>
+        <dependencies>
+            <!-- One Jackson version for databind, core and the YAML module (JMeter's own Jackson would otherwise win) -->
+            <dependency>
+                <groupId>com.fasterxml.jackson</groupId>
+                <artifactId>jackson-bom</artifactId>
+                <version>${jackson.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
     <dependencies>
         <!-- JMeter Core - Required for all plugins -->
         <dependency>
@@ -68,24 +81,39 @@
             <scope>provided</scope>
         </dependency>
 
-        <!-- Jackson for JSON parsing (SLO config) -->
+        <!-- Jackson for JSON parsing (SLO config); relocated in the shaded JAR -->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
             <version>${jackson.version}</version>
         </dependency>
 
-        <!-- SLF4J for logging -->
+        <!-- perfsage.yaml parsing; relocated in the shaded JAR -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.dataformat</groupId>
+            <artifactId>jackson-dataformat-yaml</artifactId>
+            <version>${jackson.version}</version>
+        </dependency>
+
+        <!-- SLF4J for logging: JMeter ships the API and the Log4j binding -->
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
-            <version>2.0.13</version>
+            <version>1.7.36</version>
+            <scope>provided</scope>
         </dependency>
 
         <dependency>
             <groupId>org.apache.pdfbox</groupId>
             <artifactId>pdfbox</artifactId>
             <version>2.0.30</version>
+            <exclusions>
+                <!-- JMeter provides commons-logging -->
+                <exclusion>
+                    <groupId>commons-logging</groupId>
+                    <artifactId>commons-logging</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
 
         <!-- Test dependencies -->
@@ -99,6 +127,19 @@
             <groupId>org.mockito</groupId>
             <artifactId>mockito-core</artifactId>
             <version>5.12.0</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- Conformance tests against the perfsage-spec JSON Schemas -->
+        <dependency>
+            <groupId>com.networknt</groupId>
+            <artifactId>json-schema-validator</artifactId>
+            <version>1.5.1</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>commons-logging</groupId>
+            <artifactId>commons-logging</artifactId>
+            <version>1.2</version>
             <scope>test</scope>
         </dependency>
     </dependencies>
@@ -142,6 +183,17 @@
                                     </excludes>
                                 </filter>
                             </filters>
+                            <!-- Relocate bundled libraries so they never clash with the versions in JMeter's lib/. -->
+                            <relocations>
+                                <relocation>
+                                    <pattern>com.fasterxml.jackson</pattern>
+                                    <shadedPattern>com.perfsage.shaded.jackson</shadedPattern>
+                                </relocation>
+                                <relocation>
+                                    <pattern>org.yaml.snakeyaml</pattern>
+                                    <shadedPattern>com.perfsage.shaded.snakeyaml</shadedPattern>
+                                </relocation>
+                            </relocations>
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                             </transformers>

@@ -1,5 +1,6 @@
 package com.perfsage.jmeter;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -329,6 +330,58 @@ public class SLOAnalysisResult {
 
         @JsonProperty("aiHint")
         private String aiHint;
+
+        /** Transaction name the SLO applies to ({@code *} = whole run). */
+        @JsonProperty("label")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String label;
+
+        /** {@code nearest-rank}, {@code linear} or {@code ddsketch} for percentile SLOs. */
+        @JsonProperty("percentileMethod")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String percentileMethod;
+
+        /** {@code steady-state} or {@code full}. */
+        @JsonProperty("window")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String window;
+
+        /** Where the SLO was defined: perfsage.yaml, perfsage.slo properties or listener parameters. */
+        @JsonProperty("source")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String source;
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(String label) {
+            this.label = label;
+        }
+
+        public String getPercentileMethod() {
+            return percentileMethod;
+        }
+
+        public void setPercentileMethod(String percentileMethod) {
+            this.percentileMethod = percentileMethod;
+        }
+
+        public String getWindow() {
+            return window;
+        }
+
+        public void setWindow(String window) {
+            this.window = window;
+        }
+
+        public String getSource() {
+            return source;
+        }
+
+        public void setSource(String source) {
+            this.source = source;
+        }
 
         public String getSloId() {
             return sloId;
