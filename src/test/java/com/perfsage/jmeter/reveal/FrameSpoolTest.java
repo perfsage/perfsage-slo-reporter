@@ -3,15 +3,18 @@ package com.perfsage.jmeter.reveal;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FrameSpoolTest {
@@ -30,6 +33,7 @@ class FrameSpoolTest {
         assertEquals(1L, spool.oldest());
         spool.setLiveRunId("lr-1");
         spool.setFinishRequested(true);
+        spool.close();
 
         FrameSpool reopened = FrameSpool.open(spool.dir());
         assertEquals(2, reopened.pendingFrames());
@@ -58,5 +62,29 @@ class FrameSpoolTest {
         assertEquals(2, FrameSpool.findAll(root).size());
         assertTrue(FrameSpool.findAll(root).contains(b.dir()));
         assertEquals(List.of(a.dir()), FrameSpool.findAll(a.dir()));
+    }
+
+    @Test
+    void aSpoolInUseCannotBeOpenedAgainUntilClosed(@TempDir Path root) throws Exception {
+        FrameSpool a = FrameSpool.create(root, "http://r", "run-1", "p1", new byte[]{'{', '}'});
+        assertTrue(FrameSpool.inUse(a.dir()));
+        IOException e = assertThrows(IOException.class, () -> FrameSpool.open(a.dir()));
+        assertTrue(e.getMessage().contains("in use"), e.getMessage());
+        List<SpoolReplay.Outcome> outcomes = SpoolReplay.replay(root, null, Duration.ofSeconds(1));
+        assertEquals(1, outcomes.size());
+        assertFalse(outcomes.get(0).finished());
+        assertTrue(outcomes.get(0).error().contains("in use"), outcomes.get(0).error());
+        a.close();
+        assertFalse(FrameSpool.inUse(a.dir()));
+        FrameSpool.open(a.dir()).close();
+    }
+
+    @Test
+    void deleteAllRefusesWhileFramesArePending(@TempDir Path root) throws Exception {
+        FrameSpool a = FrameSpool.create(root, "http://r", "run-1", "p1", new byte[]{'{', '}'});
+        a.write(0, new byte[]{1});
+        IOException e = assertThrows(IOException.class, a::deleteAll);
+        assertTrue(e.getMessage().contains("1 pending"), e.getMessage());
+        assertTrue(Files.exists(a.dir()));
     }
 }

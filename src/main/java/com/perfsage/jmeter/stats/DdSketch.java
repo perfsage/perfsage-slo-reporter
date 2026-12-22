@@ -33,7 +33,7 @@ public final class DdSketch {
 
     private int off;
     private long zero;
-    private int[] bins = new int[0];
+    private long[] bins = new long[0];
     private int used;
 
     /** Bucket index of a value, or {@link #ZERO_BIN} for values {@code <= 0}. */
@@ -80,12 +80,12 @@ public final class DdSketch {
             off = k;
             ensureCapacity(1);
             used = 1;
-            bins[0] = Math.toIntExact(count);
+            bins[0] = count;
             return;
         }
         if (k < off) {
             int grow = off - k;
-            int[] next = new int[Math.max(used + grow, bins.length)];
+            long[] next = new long[Math.max(used + grow, bins.length)];
             System.arraycopy(bins, 0, next, grow, used);
             bins = next;
             used += grow;
@@ -96,7 +96,7 @@ public final class DdSketch {
             ensureCapacity(idx + 1);
             used = idx + 1;
         }
-        bins[idx] = Math.addExact(bins[idx], Math.toIntExact(count));
+        bins[idx] = Math.addExact(bins[idx], count);
     }
 
     private void ensureCapacity(int need) {
@@ -213,6 +213,6 @@ public final class DdSketch {
 
     /** Approximate retained size in bytes. */
     long retainedBytes() {
-        return 32L + 16L + 4L * bins.length;
+        return 32L + 16L + 8L * bins.length;
     }
 }

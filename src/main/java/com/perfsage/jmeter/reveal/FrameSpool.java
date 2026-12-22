@@ -6,10 +6,15 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -24,11 +29,15 @@ import java.util.stream.Stream;
  * Reveal URL, the Run Context, the live run id once known and whether finish was requested.
  * Frames are deleted only after Reveal acknowledges them, so a crash or outage loses nothing.
  * The manifest never contains secrets.
+ * <p>
+ * An open spool holds an exclusive lock on {@code .lock} until {@link #close()} or {@link #deleteAll()},
+ * so a replay or a second process can never send or delete frames that a running test still owns.
  */
 public final class FrameSpool {
 
     static final String MANIFEST = "manifest.json";
     static final String MANIFEST_SCHEMA = "perfsage.reveal-listener.spool/1";
+    static final String LOCK = ".lock";
     private static final Pattern FRAME = Pattern.compile("frame-(\\d{12})\\.ndjson\\.gz");
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -36,10 +45,54 @@ public final class FrameSpool {
     private final ObjectNode manifest;
     private final TreeMap<Long, Long> pending = new TreeMap<>();
     private long pendingBytes;
+    private final FileChannel lockChannel;
+    private final FileLock lock;
 
-    private FrameSpool(Path dir, ObjectNode manifest) {
+    private FrameSpool(Path dir, ObjectNode manifest) throws IOException {
         this.dir = dir;
         this.manifest = manifest;
+        FileChannel ch = FileChannel.open(dir.resolve(LOCK), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        FileLock l;
+        try {
+            l = ch.tryLock();
+        } catch (OverlappingFileLockException e) {
+            l = null;
+        } catch (IOException e) {
+            ch.close();
+            throw new IOException("Cannot lock spool " + dir + ": " + e.getMessage(), e);
+        }
+        if (l == null) {
+            ch.close();
+            throw new IOException("Spool " + dir + " is in use by a running test or replay");
+        }
+        this.lockChannel = ch;
+        this.lock = l;
+    }
+
+    /** True when another open spool (in this or another process) holds the lock on {@code dir}. */
+    public static boolean inUse(Path dir) throws IOException {
+        Path lockFile = dir.resolve(LOCK);
+        if (!Files.exists(lockFile)) {
+            return false;
+        }
+        try (FileChannel ch = FileChannel.open(lockFile, StandardOpenOption.WRITE)) {
+            FileLock l = ch.tryLock();
+            if (l == null) {
+                return true;
+            }
+            l.release();
+            return false;
+        } catch (OverlappingFileLockException e) {
+            return true;
+        }
+    }
+
+    /** Releases the lock; the frames and the manifest stay on disk. */
+    public synchronized void close() throws IOException {
+        if (lockChannel.isOpen()) {
+            lock.release();
+            lockChannel.close();
+        }
     }
 
     public static FrameSpool create(Path root, String revealUrl, String runId, String producer, byte[] runContextJson)
@@ -59,6 +112,7 @@ public final class FrameSpool {
             for (Path p : (Iterable<Path>) s::iterator) {
                 Matcher fm = FRAME.matcher(p.getFileName().toString());
                 if (fm.matches()) {
+                    spool.close();
                     throw new IOException("Spool directory " + dir + " already holds frames from an earlier run with run_id "
                             + runId + "; replay or remove it before reusing the run id");
                 }
@@ -113,10 +167,17 @@ public final class FrameSpool {
         return dir.resolve(String.format("frame-%012d.ndjson.gz", seq));
     }
 
-    /** Durably stores frame {@code seq} (write to a temporary file, then rename). */
+    /** Durably stores frame {@code seq} (write and sync a temporary file, then rename). */
     public synchronized void write(long seq, byte[] gz) throws IOException {
         Path tmp = dir.resolve(String.format("frame-%012d.tmp", seq));
-        Files.write(tmp, gz);
+        try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+                StandardOpenOption.WRITE)) {
+            ByteBuffer buf = ByteBuffer.wrap(gz);
+            while (buf.hasRemaining()) {
+                ch.write(buf);
+            }
+            ch.force(true);
+        }
         try {
             Files.move(tmp, framePath(seq), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException e) {
@@ -195,8 +256,16 @@ public final class FrameSpool {
         saveManifest();
     }
 
-    /** Removes the spool directory and, when empty, its run directory. */
+    /**
+     * Removes the spool directory and, when empty, its run directory. Refuses while frames are
+     * pending, because they have not been acknowledged.
+     */
     public synchronized void deleteAll() throws IOException {
+        if (!pending.isEmpty()) {
+            throw new IOException("Refusing to delete spool " + dir + ": " + pending.size()
+                    + " pending frame(s) have not been acknowledged by Reveal");
+        }
+        close();
         try (Stream<Path> s = Files.walk(dir)) {
             for (Path p : s.sorted(Comparator.reverseOrder()).toList()) {
                 Files.deleteIfExists(p);

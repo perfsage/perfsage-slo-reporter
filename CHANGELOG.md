@@ -27,14 +27,18 @@ the `perfsage.slo.*` properties are unchanged.
   - `perfsage.slo.report.format` and `perfsage.slo.report.dir` (with `${JMETER_HOME}` expansion) control
     the reports.
   - `perfsage.slo.exit.on.failure` makes non-GUI JMeter exit with status 1.
-- Live push to Reveal (`-Jreveal.url`, token from `REVEAL_TOKEN` or `-Jreveal.token`):
-  - Frames are gzip NDJSON, sent once per second, with sequence numbers and a producer id for each
-    process.
-  - Every frame is spooled to disk before it is sent. Retries use jittered backoff; 429 honours
-    `Retry-After`; a run that returns 404 is created again.
+- Live push to Reveal (`-Jreveal.url`, token from `REVEAL_TOKEN` or `reveal.token` in `user.properties`):
+  - Frames are gzip NDJSON, sent once per second, with sequence numbers and a producer id that is
+    unique for each listener (`<host>-<pid>-<random>`).
+  - Every frame is spooled to disk (fsync, then an atomic rename) before it is sent, and the spool is
+    locked while in use.
+  - Retries use jittered backoff, and 429 honours `Retry-After`.
+  - A run that returns 404 is created again only if Reveal has not acknowledged any frame yet.
+    Otherwise the loss is reported.
   - If delivery does not finish within `drainTimeoutSeconds`, the frames stay in the spool and the
     log prints a `java -jar` replay command.
-  - `-Jreveal.honorAbort=true` stops the test when Reveal answers with `abort`.
+  - `-Jreveal.honorAbort=true` stops the test when Reveal answers with `abort`. On an RMI controller it
+    only logs the request.
   - Sampler threads never wait for the network.
 - A Run Context (`perfsage.run-context/1.0`) is sent with the live run. It records the thread groups,
   the plan hash, the declared load model, the CI provider (GitHub Actions, GitLab, Jenkins, Azure

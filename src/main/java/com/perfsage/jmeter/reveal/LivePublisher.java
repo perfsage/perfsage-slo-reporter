@@ -121,6 +121,10 @@ public final class LivePublisher {
 
     private ScheduledExecutorService sealer;
     private Thread sender;
+    /** Frames of this producer were acknowledged earlier (an earlier session of this spool, or this one). */
+    private final boolean ackedBeforeStart;
+    /** Test seam: called by the sender after each look at the spool with the oldest pending sequence. */
+    volatile Consumer<Long> senderSpoolChecked = seq -> { };
     private final Object finishLock = new Object();
     private Result result;
 
@@ -136,8 +140,10 @@ public final class LivePublisher {
         this.opts = opts;
         this.abortHandler = abortHandler;
         Long newest = spool.newest();
+        Long oldest = spool.oldest();
         this.nextSeq = newest == null ? 0 : newest + 1;
         this.liveRunId = spool.liveRunId();
+        this.ackedBeforeStart = oldest != null ? oldest > 0 : liveRunId != null;
     }
 
     public synchronized void start() {
@@ -271,9 +277,12 @@ public final class LivePublisher {
                     spool.setLiveRunId(live);
                     liveRunId = live;
                 }
+                // Read before looking at the spool: finish() writes the last frame and only then sets sealingDone.
+                boolean sealed = sealingDone;
                 Long seq = spool.oldest();
+                senderSpoolChecked.accept(seq);
                 if (seq == null) {
-                    if (sealingDone) {
+                    if (sealed) {
                         reportId = client.finish(live);
                         spool.deleteAll();
                         done = true;
@@ -299,6 +308,12 @@ public final class LivePublisher {
                 }
             } catch (RevealException e) {
                 lastError = e.getMessage();
+                if (e.status() == 404 && liveRunId != null && (ackedBeforeStart || framesSent.get() > 0)) {
+                    fatalError = "Reveal no longer knows live run " + liveRunId + " (HTTP 404) after it acknowledged frames of producer '"
+                            + producer + "'; those frames cannot be sent again, so the run in Reveal is incomplete. "
+                            + "Stopped sending: " + e.getMessage();
+                    return;
+                }
                 if (e.status() == 404 && liveRunId != null && recreations < MAX_RUN_RECREATIONS) {
                     recreations++;
                     liveRunId = null;
@@ -310,7 +325,8 @@ public final class LivePublisher {
                 long delay;
                 if (e.status() == 429) {
                     throttled.incrementAndGet();
-                    delay = e.retryAfterMs() >= 0 ? Math.min(e.retryAfterMs(), MAX_RETRY_AFTER_MS) : backoff;
+                    delay = e.retryAfterMs() >= 0
+                            ? Math.max(opts.minBackoffMs(), Math.min(e.retryAfterMs(), MAX_RETRY_AFTER_MS)) : backoff;
                 } else {
                     delay = backoff / 2 + ThreadLocalRandom.current().nextLong(backoff / 2 + 1);
                 }
@@ -387,6 +403,13 @@ public final class LivePublisher {
             String error = fatalError != null ? fatalError
                     : "Reveal did not acknowledge every frame within " + timeout.toSeconds() + " s (" + spool.pendingFrames()
                     + " frames pending" + (lastError == null ? "" : "; last error: " + lastError) + ")";
+            if (!done) {
+                try {
+                    spool.close();
+                } catch (IOException e) {
+                    error += "; releasing the spool lock failed: " + e.getMessage();
+                }
+            }
             result = new Result(done, reportId, liveRunId, done ? null : error, stats(), done ? null : spool.dir());
             return result;
         }

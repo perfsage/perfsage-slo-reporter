@@ -4,6 +4,7 @@ import com.perfsage.jmeter.slo.LegacySloProperties;
 
 import java.lang.management.ManagementFactory;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -30,6 +31,7 @@ public record ListenerSettings(
 
     public static final String DEFAULT_OUTPUT_FILE = "slo-report.json";
     private static final Pattern VARIABLE = Pattern.compile("\\$\\{([A-Za-z0-9_.]+)}");
+    private static final SecureRandom RANDOM = new SecureRandom();
 
     /**
      * @param jmeterHome JMeter installation directory, used to expand {@code ${JMETER_HOME}}; may be null
@@ -105,7 +107,10 @@ public record ListenerSettings(
                 legacy);
     }
 
-    /** {@code <host>-<pid>}: unique per injector process, so distributed injectors keep separate sequences. */
+    /**
+     * {@code <host>-<pid>-<4 random characters>}: unique per listener instance, so independent injectors,
+     * two listeners in one plan and re-runs in one JMeter GUI never share a sequence in one Reveal run.
+     */
     static String defaultProducer(Map<String, String> env) {
         String host = env.get("HOSTNAME");
         if (host == null || host.isBlank()) {
@@ -116,7 +121,12 @@ public record ListenerSettings(
             int at = jvm.indexOf('@');
             host = at >= 0 ? jvm.substring(at + 1) : "injector";
         }
-        return host.trim().replaceAll("[^A-Za-z0-9._-]", "_") + "-" + ProcessHandle.current().pid();
+        String alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+        StringBuilder suffix = new StringBuilder(4);
+        for (int i = 0; i < 4; i++) {
+            suffix.append(alphabet.charAt(RANDOM.nextInt(alphabet.length())));
+        }
+        return host.trim().replaceAll("[^A-Za-z0-9._-]", "_") + "-" + ProcessHandle.current().pid() + "-" + suffix;
     }
 
     /** Expands {@code ${JMETER_HOME}}, system properties and environment variables; unknown names are an error. */

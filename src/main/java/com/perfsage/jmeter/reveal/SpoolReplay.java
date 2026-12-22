@@ -12,7 +12,7 @@ import java.util.List;
  * finishes their live runs. Already-acknowledged frames are gone from the spool and repeated frames are
  * ignored by Reveal, so replaying twice is safe.
  * <pre>java -jar perfsage-slo-reporter-1.0.0.jar &lt;spool-dir&gt; [--timeout-seconds N]</pre>
- * The token comes from {@code REVEAL_TOKEN} (or {@code -Dreveal.token}); it is never logged.
+ * The token comes from the {@code REVEAL_TOKEN} environment variable only; it is never logged.
  */
 public final class SpoolReplay {
 
@@ -30,7 +30,13 @@ public final class SpoolReplay {
         }
         List<Outcome> out = new ArrayList<>();
         for (Path dir : dirs) {
-            FrameSpool spool = FrameSpool.open(dir);
+            FrameSpool spool;
+            try {
+                spool = FrameSpool.open(dir);
+            } catch (IOException e) {
+                out.add(new Outcome(dir, null, null, 0, false, null, e.getMessage()));
+                continue;
+            }
             int before = spool.pendingFrames();
             RevealClient client = new RevealClient(spool.revealUrl(), token, Duration.ofSeconds(30));
             LivePublisher p = new LivePublisher(client, spool, spool.producer(),
@@ -45,7 +51,7 @@ public final class SpoolReplay {
     public static void main(String[] args) throws IOException {
         if (args.length != 1 && !(args.length == 3 && args[1].equals("--timeout-seconds"))) {
             System.err.println("Usage: java -jar perfsage-slo-reporter.jar <spool-dir> [--timeout-seconds N]");
-            System.err.println("Sends frames left in a Reveal Listener spool. Token: REVEAL_TOKEN or -Dreveal.token.");
+            System.err.println("Sends frames left in a Reveal Listener spool. Token: REVEAL_TOKEN environment variable.");
             System.exit(2);
         }
         Path root = Path.of(args[0]);
@@ -54,7 +60,7 @@ public final class SpoolReplay {
             System.exit(2);
         }
         Duration timeout = Duration.ofSeconds(args.length == 3 ? Long.parseLong(args[2]) : 600);
-        String token = System.getProperty("reveal.token", System.getenv("REVEAL_TOKEN"));
+        String token = System.getenv("REVEAL_TOKEN");
         int failed = 0;
         for (Outcome o : replay(root, token, timeout)) {
             if (o.finished()) {
@@ -62,8 +68,10 @@ public final class SpoolReplay {
                         + " (producer " + o.producer() + "); report " + o.reportId());
             } else {
                 failed++;
-                System.out.println("[PerfSage] Replay of run " + o.runId() + " (producer " + o.producer()
-                        + ") did not finish: " + o.error() + "; spool kept in " + o.dir());
+                String what = o.runId() == null ? "spool " + o.dir()
+                        : "run " + o.runId() + " (producer " + o.producer() + ")";
+                System.out.println("[PerfSage] Replay of " + what + " did not finish: " + o.error()
+                        + "; spool kept in " + o.dir());
             }
         }
         System.exit(failed == 0 ? 0 : 1);

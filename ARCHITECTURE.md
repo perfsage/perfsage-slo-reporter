@@ -41,8 +41,9 @@ flowchart LR
   next sequence number. It writes the frame atomically to the spool, then advances the sequence.
 - **The sender** (`perfsage-reveal-send`) posts the oldest spooled frame. It deletes the frame only
   when Reveal acknowledges that sequence. Retries use jittered exponential backoff (250 ms to 30 s).
-  On 429 it waits for `Retry-After` (at most 60 s). On 404 it creates the live run again, at most 3
-  times. A non-retryable status stops delivery and leaves the spool for replay.
+  On 429 it waits for `Retry-After` (at least 250 ms, at most 60 s). On 404 it creates the live run
+  again (at most 3 times), but only while Reveal has acknowledged no frame of this producer. After an
+  acknowledgement, a 404 is reported as an incomplete run. A non-retryable status stops delivery and leaves the spool for replay.
 - **At teardown**, the listener waits up to `drainTimeoutSeconds` for the spool to empty, then calls
   `finish`. Otherwise it prints the `java -jar … SpoolReplay` command.
 
@@ -51,7 +52,8 @@ flowchart LR
 The Backend Listener implements JMeter's `Remoteable`. In RMI mode the injectors send their samples to
 the controller, and the listener runs there: one producer, with the injector (`host:port`) in each
 record's `g`. Independent JMeter processes share a run with `-Jreveal.runId`. Each process is a
-separate producer (`<host>-<pid>`) with its own sequence numbers.
+separate producer (`<host>-<pid>-<random>`) with its own sequence numbers. The spool directory of a
+running producer is locked (`.lock`), so replay and other processes skip it.
 
 ## Implementation status
 

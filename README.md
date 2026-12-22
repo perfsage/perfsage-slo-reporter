@@ -48,8 +48,8 @@ Requirements: Java 17+ and JMeter 5.6+.
 Add **Listener → Backend Listener**. Set the implementation to `com.perfsage.jmeter.RevealListener`.
 `com.perfsage.jmeter.SLOAnalysisListener` is the same class under its 0.1 name; existing plans keep working.
 
-Set `sampleresult.timestamp.start=true` in `user.properties` (or pass `-Jsampleresult.timestamp.start=true`)
-so that timestamps are request starts, as Reveal expects.
+The listener always sends request start times, as Reveal expects. To compare a `.jtl` with Reveal, set
+`sampleresult.timestamp.start=true` so that the `.jtl` uses start times too.
 
 ## SLOs
 
@@ -102,17 +102,21 @@ and the value. JMeter skips the test in that case.
 ## Live push to Reveal
 
 ```bash
-export REVEAL_TOKEN=...            # never put tokens in the .jmx
+export REVEAL_TOKEN=...            # never put tokens in the .jmx or on the command line
 jmeter -n -t checkout.jmx -l results.jtl -Jreveal.url=https://reveal.internal:8080
 ```
 
 - The listener batches samples into gzip NDJSON frames once per second. Each frame has a sequence
-  number and the producer id (`<host>-<pid>`). The listener calls Reveal from its own threads;
+  number and the producer id (`<host>-<pid>-<4 random characters>`, unique per listener). The listener
+  calls Reveal from its own threads;
   sampler threads never wait for the network.
 - A frame is written to the spool before it is sent, and deleted only after Reveal acknowledges it.
   On a network error, 5xx or 408, the listener retries with jittered backoff, and on 429 it waits for
-  `Retry-After`. If the live run disappears (404), it creates the run again. Reveal ignores repeated
-  sequence numbers, so a retry never counts a sample twice.
+  `Retry-After`. Reveal ignores repeated sequence numbers, so a retry never counts a sample twice.
+- If Reveal answers 404 for the live run before acknowledging any frame, the listener creates the run
+  again. After frames were acknowledged, re-sending them is impossible, because acknowledged frames are
+  deleted. In that case the listener stops, reports that the run in Reveal is incomplete, and keeps the
+  remaining frames in the spool.
 - When the test ends, the listener waits up to `drainTimeoutSeconds` (default 30) for the spool to
   empty, then asks Reveal to finish the run. If Reveal is still unreachable, the frames stay in the
   spool and the log prints the command that sends them later:
@@ -121,10 +125,13 @@ jmeter -n -t checkout.jmx -l results.jtl -Jreveal.url=https://reveal.internal:80
   REVEAL_TOKEN=... java -jar perfsage-slo-reporter-1.0.0.jar /tmp/perfsage-reveal-spool/<run>/<producer>
   ```
 
-  The spool remembers the Reveal URL and the live run. Replay exits with status 0 once Reveal has
-  acknowledged every frame and finished the run, or with status 1 and keeps the spool otherwise.
+  The spool remembers the Reveal URL and the live run. Replay reads the token only from `REVEAL_TOKEN`.
+  It exits with status 0 once Reveal has acknowledged every frame and finished the run, or with status
+  1 and keeps the spool otherwise. A running test locks its spool, so neither replay nor another test
+  can touch it.
 - `-Jreveal.honorAbort=true` stops the test when Reveal answers a frame with `abort` (for example, an
-  SLO breach in Reveal). It is off by default.
+  SLO breach in Reveal). It is off by default. On an RMI controller, JMeter offers no API to stop
+  the remote injectors. There the listener only logs the request; stop the test with `bin/stoptest.sh`.
 - The Run Context (`perfsage.run-context/1.0`) records the thread groups (type, threads, ramp-up and
   duration; target concurrency for the Concurrency Thread Group and target rate for the Arrivals Thread
   Groups), the declared load model (closed, or open), the SHA-256 of the `.jmx`, the
@@ -151,8 +158,9 @@ SignalPilot fails, the listener logs the error and the test continues. The analy
 ## Configuration reference
 
 JMeter properties (`-J`, `user.properties`) override listener parameters, which override environment
-variables. Tokens come only from properties or environment variables, and are never logged or written
-to reports or the spool.
+variables. Tokens come only from properties or environment variables. The listener never logs them, and
+never writes them to reports or the spool. Pass tokens through the environment variables, or through
+`user.properties` or a `-q` file. Don't use `-J`: JMeter itself logs every `-J` value to `jmeter.log`.
 
 | Listener parameter | Property | Environment | Default | Meaning |
 |--------------------|----------|-------------|---------|---------|
@@ -165,7 +173,7 @@ to reports or the spool.
 | `revealUrl` | `reveal.url` | `REVEAL_URL` | none: offline | Reveal base URL |
 | — | `reveal.token` | `REVEAL_TOKEN` | none | Reveal bearer token |
 | — | `reveal.runId` | `PERFSAGE_RUN_ID` | a new ULID | Shared run id for several processes |
-| — | `reveal.producer` | — | `<host>-<pid>` | Producer id |
+| — | `reveal.producer` | — | `<host>-<pid>-<random>` | Producer id |
 | `honorAbort` | `reveal.honorAbort` | — | `false` | Stop the test when Reveal says abort |
 | `drainTimeoutSeconds` | `reveal.drainTimeoutSeconds` | — | `30` | Wait for delivery at the end of the test |
 | `spoolDir` | `reveal.spoolDir` | — | `$TMPDIR/perfsage-reveal-spool` | Spool root |

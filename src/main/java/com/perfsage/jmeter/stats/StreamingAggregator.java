@@ -197,10 +197,11 @@ public final class StreamingAggregator {
                 wholeRun = false;
             }
         }
-        if (wholeRun) {
-            return full;
-        }
         long steadyDuration = Math.max(0, run.endMs() - run.steadyStartMs());
+        if (wholeRun) {
+            // Every sample of this label is in steady state: exact figures, over the steady-state duration.
+            return new WindowStats(window, a.count, a.errors, steadyDuration, true, a.hist, null, mean);
+        }
         return new WindowStats(window, n, err, steadyDuration, false, null, merged, Double.NaN);
     }
 }

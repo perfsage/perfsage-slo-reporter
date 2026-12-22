@@ -102,6 +102,8 @@ public class SLOAnalysisListener implements BackendListenerClient {
     private SignalPilotClient signalPilot;
     private String signalPilotRunId;
     private String signalPilotError;
+    /** Samples carry JMeter's remote {@code host:port-} prefix, so this listener runs on an RMI controller. */
+    private volatile boolean remoteSamplesSeen;
 
     @Override
     public Arguments getDefaultParameters() {
@@ -153,6 +155,10 @@ public class SLOAnalysisListener implements BackendListenerClient {
         try {
             configure(context, props, env, plan);
         } catch (IOException | RuntimeException e) {
+            if (publisher != null) {
+                publisher.finish(Duration.ZERO);
+                publisher = null;
+            }
             error("Listener setup failed, so JMeter will not run the test: " + e.getMessage());
             exitHandler.accept("listener setup failed: " + e.getMessage());
             throw e;
@@ -161,6 +167,8 @@ public class SLOAnalysisListener implements BackendListenerClient {
 
     private void configure(BackendListenerContext context, Properties props, Map<String, String> env, Path plan)
             throws IOException {
+        publisher = null;
+        remoteSamplesSeen = false;
         settings = ListenerSettings.resolve(parameters(context), props, env, jmeterHomeOrNull());
         aggregator = new StreamingAggregator();
         if (context.containsParameter("analysisWindowSeconds")
@@ -206,6 +214,10 @@ public class SLOAnalysisListener implements BackendListenerClient {
                     + " ms, target RPS: " + settings.targetRps() + ", success rate: " + settings.successRateTargetPercent() + " %");
         }
 
+        if (settings.signalPilotUrl() != null && signalPilotNamespace() == null) {
+            throw new IllegalArgumentException("signalpilot.url is set but no Kubernetes namespace is known: set "
+                    + "environments[].k8s.namespace or integrations.signalpilot.namespace in perfsage.yaml, or -Jsignalpilot.namespace");
+        }
         Map<String, Object> runContext = null;
         if (revealUrl != null || settings.signalPilotUrl() != null) {
             runContext = buildRunContext(plan, props, env, scenario);
@@ -324,6 +336,9 @@ public class SLOAnalysisListener implements BackendListenerClient {
         Path spoolRoot = settings.spoolDir();
         Files.createDirectories(spoolRoot);
         for (Path leftover : FrameSpool.findAll(spoolRoot)) {
+            if (FrameSpool.inUse(leftover)) {
+                continue;
+            }
             warn("Undelivered frames from an earlier run are in " + leftover + "; send them with: " + replayCommand(leftover));
         }
         FrameSpool spool = FrameSpool.create(spoolRoot, revealUrl, runId, producer, objectMapper.writeValueAsBytes(runContext));
@@ -340,6 +355,11 @@ public class SLOAnalysisListener implements BackendListenerClient {
     }
 
     private void onAbort(String reason) {
+        if (remoteSamplesSeen) {
+            warn("Reveal asked to stop the test: " + reason + " (honorAbort=true), but this listener runs on the RMI "
+                    + "controller, where JMeter has no engine to stop; stop the injectors with bin/stoptest.sh or Ctrl+C");
+            return;
+        }
         warn("Reveal asked to stop the test: " + reason + " (honorAbort=true); stopping JMeter");
         stopTestHandler.accept(reason);
     }
@@ -376,10 +396,13 @@ public class SLOAnalysisListener implements BackendListenerClient {
             String failure = success ? null : failureMessage(sr);
             aggregator.add(sr.getSampleLabel(), sr.getStartTime(), sr.getTime(), success, failure);
             if (publisher != null) {
+                String generator = generatorOf(sr.getThreadName(), producer);
+                if (!remoteSamplesSeen && !generator.equals(producer)) {
+                    remoteSamplesSeen = true;
+                }
                 publisher.offer(new IngestRecord(sr.getStartTime(), sr.getTime(), sr.getSampleLabel(), success,
                         sr.getResponseCode(), failure, sr.getBytesAsLong(), sr.getSentBytes(), sr.getAllThreads(),
-                        sr.getThreadName(), generatorOf(sr.getThreadName(), producer), sr.getLatency(),
-                        sr.getConnectTime()));
+                        sr.getThreadName(), generator, sr.getLatency(), sr.getConnectTime()));
             }
         }
     }

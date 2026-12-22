@@ -56,6 +56,23 @@ class StreamingAggregatorTest {
     }
 
     @Test
+    void steadyStateThroughputOfALabelWithoutWarmupSamplesUsesTheSteadyDuration() {
+        StreamingAggregator agg = new StreamingAggregator();
+        for (int i = 0; i < 20; i++) {
+            agg.add("warm", T0 + i * 1_000L, 10, true, null);
+        }
+        for (int i = 0; i < 400; i++) {
+            agg.add("late", T0 + 20_000 + i * 100L, 10, true, null);
+        }
+        RunWindow w = agg.window();
+        assertTrue(w.steadyStartMs() >= T0 + 20_000, w.toString());
+        WindowStats late = agg.stats("late", SloWindow.STEADY_STATE);
+        assertEquals(400, late.count());
+        assertTrue(late.exactPercentiles(), "a label with no warmup samples keeps exact percentiles");
+        assertEquals(400 / ((w.endMs() - w.steadyStartMs()) / 1000.0), late.throughputRps(), 1e-9);
+    }
+
+    @Test
     void warmupIsCappedAtHalfTheDuration() {
         StreamingAggregator agg = new StreamingAggregator();
         for (int i = 0; i < 10; i++) {

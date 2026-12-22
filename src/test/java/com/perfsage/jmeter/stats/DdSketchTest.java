@@ -77,6 +77,21 @@ class DdSketchTest {
     }
 
     @Test
+    void countsBeyondTwoBillionDoNotOverflow() {
+        DdSketch a = new DdSketch();
+        a.add(5);
+        a.add(9);
+        for (int i = 0; i < 32; i++) {
+            DdSketch copy = new DdSketch();
+            copy.merge(a);
+            a.merge(copy);
+        }
+        assertEquals(2L << 32, a.total());
+        assertEquals(9.0, a.nearestRank(100), 0.05);
+        assertEquals(5.0, a.nearestRank(50), 0.03);
+    }
+
+    @Test
     void handlesValuesBeyondLookupTable() {
         DdSketch s = new DdSketch();
         s.add(5_000_000);

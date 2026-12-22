@@ -217,4 +217,44 @@ class SLOAnalysisListenerTest {
         assertEquals(List.of("p99 breached"), stops);
         assertTrue(JSON.readTree(dir.resolve("slo-report.json").toFile()).at("/reveal/abortRequested").asBoolean());
     }
+
+    @Test
+    void abortOnAnRmiControllerWarnsInsteadOfPretendingToStop(@TempDir Path dir) throws Exception {
+        stub = RevealStub.startOnFreePort();
+        stub.abortAfterFrames = 0;
+        Properties props = new Properties();
+        props.setProperty("reveal.url", stub.url());
+        props.setProperty("reveal.runId", "run-abort-rmi");
+        props.setProperty("reveal.spoolDir", dir.resolve("spool").toString());
+        props.setProperty("reveal.honorAbort", "true");
+        List<SampleResult> remote = samples(300);
+        remote.forEach(sr -> sr.setThreadName("10.0.0.5:1099-" + sr.getThreadName()));
+        List<String> stops = new CopyOnWriteArrayList<>();
+        SLOAnalysisListener l = new SLOAnalysisListener();
+        l.stopTestHandler = stops::add;
+        run(l, params(dir), props, remote);
+        assertEquals(List.of(), stops, "StandardJMeterEngine.stopEngine() does nothing on an RMI controller");
+        assertTrue(JSON.readTree(dir.resolve("slo-report.json").toFile()).at("/reveal/abortRequested").asBoolean());
+    }
+
+    @Test
+    void signalPilotWithoutANamespaceFailsBeforeAnythingIsStarted(@TempDir Path dir) throws Exception {
+        stub = RevealStub.startOnFreePort();
+        Properties props = new Properties();
+        props.setProperty("reveal.url", stub.url());
+        props.setProperty("reveal.runId", "run-sp-ns");
+        props.setProperty("reveal.spoolDir", dir.resolve("spool").toString());
+        props.setProperty("signalpilot.url", "http://127.0.0.1:9");
+        List<String> exits = new CopyOnWriteArrayList<>();
+        SLOAnalysisListener l = new SLOAnalysisListener();
+        l.exitHandler = exits::add;
+        BackendListenerContext ctx = new BackendListenerContext(params(dir));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> l.setupTest(ctx, props, Map.of(), null));
+        assertTrue(e.getMessage().contains("signalpilot.namespace"), e.getMessage());
+        Thread.sleep(1_500);
+        assertTrue(stub.runContexts.isEmpty(), "no live run is created when setup fails");
+        assertFalse(Files.exists(dir.resolve("spool").resolve("run-sp-ns")), "no spool is left behind");
+        assertEquals(1, exits.size());
+    }
 }

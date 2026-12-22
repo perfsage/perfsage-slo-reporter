@@ -210,4 +210,91 @@ class LivePublisherTest {
         assertTrue(new String(JSON.writeValueAsBytes(stub.runContexts.get("lr-run-h")), StandardCharsets.UTF_8)
                 .contains("\"run_id\":\"run-h\""));
     }
+
+    @Test
+    void finishNeverDropsTheLastFrameWhenTheSenderRacesTeardown(@TempDir Path dir) throws Exception {
+        stub = RevealStub.startOnFreePort();
+        LivePublisher p = publisher(dir, "run-race", false, new ArrayList<>(), 64L << 20);
+        for (int i = 0; i < 100; i++) {
+            p.offer(record(i));
+        }
+        long until = System.currentTimeMillis() + 10_000;
+        while ((stub.runContexts.isEmpty() || stub.records(stub.onlyLiveId()).size() < 100)
+                && System.currentTimeMillis() < until) {
+            Thread.sleep(20);
+        }
+        Path manifest = dir.resolve("run-race").resolve("inj-1").resolve(FrameSpool.MANIFEST);
+        java.util.concurrent.CountDownLatch sawEmpty = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean armed = new java.util.concurrent.atomic.AtomicBoolean(true);
+        // The sender has just seen an empty spool; teardown then seals the last frame before the sender acts.
+        p.senderSpoolChecked = seq -> {
+            if (seq == null && armed.compareAndSet(true, false)) {
+                sawEmpty.countDown();
+                long deadline = System.currentTimeMillis() + 5_000;
+                while (!finishRequested(manifest) && System.currentTimeMillis() < deadline) {
+                    sleepQuietly(5);
+                }
+                sleepQuietly(100);
+            }
+        };
+        assertTrue(sawEmpty.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        for (int i = 100; i < 150; i++) {
+            p.offer(record(i));
+        }
+        LivePublisher.Result r = p.finish(Duration.ofSeconds(20));
+        assertTrue(r.drained(), r.toString());
+        assertExactlyOnce(stub, 150);
+    }
+
+    @Test
+    void revealLosingTheRunAfterAcknowledgingFramesIsReportedNotHidden(@TempDir Path dir) throws Exception {
+        stub = RevealStub.startOnFreePort();
+        LivePublisher p = publisher(dir, "run-lost", false, new ArrayList<>(), 64L << 20);
+        for (int i = 0; i < 500; i++) {
+            p.offer(record(i));
+        }
+        long until = System.currentTimeMillis() + 10_000;
+        while ((stub.runContexts.isEmpty() || stub.records(stub.onlyLiveId()).size() < 500)
+                && System.currentTimeMillis() < until) {
+            Thread.sleep(20);
+        }
+        stub.runContexts.clear();
+        stub.frames.clear();
+        for (int i = 500; i < 700; i++) {
+            p.offer(record(i));
+        }
+        LivePublisher.Result r = p.finish(Duration.ofSeconds(10));
+        assertFalse(r.drained(), r.toString());
+        assertTrue(r.error().contains("404") && r.error().contains("acknowledged"), r.error());
+        assertTrue(r.spoolDir() != null && Files.isDirectory(r.spoolDir()), "undelivered frames stay in the spool");
+        assertTrue(stub.runContexts.isEmpty(), "no second live run that silently lacks the acknowledged frames");
+    }
+
+    @Test
+    void retryAfterZeroStillBacksOff(@TempDir Path dir) throws Exception {
+        stub = RevealStub.startOnFreePort();
+        stub.throttleEveryNth = 1;
+        stub.retryAfter = "0";
+        LivePublisher p = publisher(dir, "run-ra0", false, new ArrayList<>(), 64L << 20);
+        p.offer(record(0));
+        Thread.sleep(1_000);
+        int requests = stub.frameRequests.get();
+        assertTrue(requests > 0 && requests < 40, requests + " frame requests in about 0.8 s with Retry-After: 0");
+    }
+
+    private static boolean finishRequested(Path manifest) {
+        try {
+            return JSON.readTree(manifest.toFile()).path("finish_requested").asBoolean(false);
+        } catch (java.io.IOException e) {
+            return false;
+        }
+    }
+
+    private static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
 }

@@ -35,8 +35,18 @@ class ListenerSettingsTest {
         assertFalse(s.honorAbort());
         assertTrue(s.sloEnabled());
         assertFalse(s.exitOnFailure());
-        assertTrue(s.producer().matches("[^\\s]+-\\d+"), s.producer());
+        String pid = String.valueOf(ProcessHandle.current().pid());
+        assertTrue(s.producer().matches("[A-Za-z0-9._-]+-" + pid + "-[a-z0-9]{4}"), s.producer());
         assertEquals(1L << 30, s.maxSpoolBytes());
+    }
+
+    @Test
+    void defaultProducerIsUniquePerListenerSoReRunsAndTwoListenersNeverShareASequence() {
+        Set<String> producers = new java.util.HashSet<>();
+        for (int i = 0; i < 50; i++) {
+            producers.add(resolve(Map.of(), new Properties(), Map.of()).producer());
+        }
+        assertTrue(producers.size() >= 49, producers.toString());
     }
 
     @Test

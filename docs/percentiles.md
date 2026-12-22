@@ -52,8 +52,8 @@ Per label (and for the whole run) the aggregator keeps:
 
 A `steady-state` window that excludes warmup cells merges the sketches of the cells whose midpoint
 is at or after the start of steady state. The steady-state boundary is therefore resolved to the
-current cell width (5 s for runs up to 10.7 minutes). When warmup is empty, so the window covers
-the whole run, the exact histogram is used.
+current cell width (5 s for runs up to 10.7 minutes). When every sample of a label is in steady
+state, the exact histogram is used. Throughput is then computed over the steady-state duration.
 
 Labels beyond 500 are pooled into `(other labels)`. Distinct failure messages beyond 100 are counted
 under `(other failure messages)`.

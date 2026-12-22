@@ -42,6 +42,7 @@ public final class RevealStub {
     public final AtomicInteger frameRequests = new AtomicInteger();
     public final AtomicInteger duplicateFrames = new AtomicInteger();
     public volatile int throttleEveryNth;
+    public volatile String retryAfter = "1";
     public volatile int statusOverride;
     public volatile long abortAfterFrames = -1;
     public volatile long responseDelayMs;
@@ -150,7 +151,7 @@ public final class RevealStub {
                 String producer = q.getOrDefault("producer", "0");
                 int n = frameRequests.incrementAndGet();
                 if (throttleEveryNth > 0 && n % throttleEveryNth == 0) {
-                    ex.getResponseHeaders().add("Retry-After", "1");
+                    ex.getResponseHeaders().add("Retry-After", retryAfter);
                     respond(ex, 429, "{\"error\":\"slow down\"}");
                     return;
                 }
