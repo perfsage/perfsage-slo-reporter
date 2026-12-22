@@ -1,17 +1,23 @@
 package com.perfsage.jmeter;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.perfsage.jmeter.slo.Comparison;
+import com.perfsage.jmeter.slo.PercentileMethod;
+import com.perfsage.jmeter.slo.SloDefinition;
+import com.perfsage.jmeter.slo.SloMetric;
+import com.perfsage.jmeter.slo.SloWindow;
+import com.perfsage.jmeter.stats.StreamingAggregator;
 import org.apache.jmeter.samplers.SampleResult;
-import org.apache.jmeter.testelement.property.StringProperty;
 import org.apache.jmeter.util.JMeterUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 
 /**
  * PerfSage SLO Reporter - A JMeter Reporter that analyzes test results
@@ -28,11 +34,10 @@ public class SLOReporter {
     public static final String OUTPUT_PATH_PROPERTY = "SLOReporter.outputPath";
     private SLOConfig sloConfig;
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final Map<String, List<SampleResult>> resultsByLabel = new HashMap<>();
-    private final List<SampleResult> allResults = new ArrayList<>();
+    private final StreamingAggregator aggregator = new StreamingAggregator();
 
     private String getPropertyAsString(String propertyName) {
-        if (propertyName == null || propertyName.isBlank()) {
+        if (propertyName == null || propertyName.isBlank() || JMeterUtils.getJMeterProperties() == null) {
             return null;
         }
         return JMeterUtils.getProperty(propertyName);
@@ -64,14 +69,12 @@ public class SLOReporter {
     }
 
     /**
-     * Called for each sample result during test execution.
+     * Called for each sample result during test execution. Only aggregates are kept, so memory does not
+     * grow with the number of samples.
      */
     public void sampleOccurred(SampleResult sampleResult) {
-        synchronized (allResults) {
-            allResults.add(sampleResult);
-            String label = sampleResult.getSampleLabel();
-            resultsByLabel.computeIfAbsent(label, k -> new ArrayList<>()).add(sampleResult);
-        }
+        aggregator.add(sampleResult.getSampleLabel(), sampleResult.getStartTime(), sampleResult.getTime(),
+                sampleResult.isSuccessful(), sampleResult.isSuccessful() ? null : sampleResult.getResponseMessage());
     }
 
     /**
@@ -83,26 +86,32 @@ public class SLOReporter {
     }
 
     /**
-     * Analyze all results against SLOs and generate report.
+     * Analyze the aggregates against SLOs and generate report.
      */
     private void analyzeAndReport() {
-        if (allResults.isEmpty()) {
+        if (aggregator.totalSamples() == 0) {
             LOG.warn("No samples collected - skipping SLO analysis");
             return;
         }
         loadConfig();
-        SLOAnalysisResult analysisResult = new SLOAnalysisResult();
-        analysisResult.setConfigName(sloConfig.getName());
-        analysisResult.setTestEndTime(System.currentTimeMillis());
-        analysisResult.setTotalSamples((long) allResults.size());
-        // Compute aggregate metrics
-        computeAggregateMetrics(analysisResult);
-        // Analyze each SLO
+        List<SloDefinition> definitions = new ArrayList<>();
+        List<SLOAnalysisResult.SLOEvaluation> unsupported = new ArrayList<>();
         if (sloConfig.getSlos() != null) {
             for (SLOConfig.SLODefinition slo : sloConfig.getSlos()) {
-                evaluateSLO(slo, analysisResult);
+                SloDefinition def = toDefinition(slo);
+                if (def != null) {
+                    definitions.add(def);
+                } else {
+                    unsupported.add(skipped(slo));
+                }
             }
         }
+        ListenerSettings defaults = ListenerSettings.resolve(Map.of(), new Properties(), Map.of(), null);
+        SLOAnalysisResult analysisResult = SloReportBuilder.build(aggregator, definitions,
+                sloConfig.getName() != null ? sloConfig.getName() : "SLO config", defaults);
+        List<SLOAnalysisResult.SLOEvaluation> evaluations = new ArrayList<>(analysisResult.getSloEvaluations());
+        evaluations.addAll(unsupported);
+        analysisResult.setSloEvaluations(evaluations);
         // Generate AI suggestions
         generateAISuggestions(analysisResult);
         // Write report
@@ -110,176 +119,49 @@ public class SLOReporter {
         LOG.info("SLO analysis complete. Report written to: {}", getOutputPath());
     }
 
-    /**
-     * Compute aggregate metrics from all sample results.
-     */
-    private void computeAggregateMetrics(SLOAnalysisResult result) {
-        long totalErrors = 0;
-        long totalSuccess = 0;
-        long totalTime = 0;
-        synchronized (allResults) {
-            for (SampleResult sr : allResults) {
-                if (sr.isSuccessful()) {
-                    totalSuccess++;
-                } else {
-                    totalErrors++;
-                }
-                totalTime += sr.getTime();
-            }
-        }
-        result.setTotalErrors(totalErrors);
-        result.setTotalSuccess(totalSuccess);
-        double errorRate = (totalErrors * 100.0) / allResults.size();
-        double successRate = (totalSuccess * 100.0) / allResults.size();
-        double avgResponseTime = (double) totalTime / allResults.size();
-        result.setAggregateErrorRate(errorRate);
-        result.setAggregateSuccessRate(successRate);
-        result.setAggregateAvgResponseTime(avgResponseTime);
-        // Per-label metrics
-        Map<String, SLOAnalysisResult.LabelMetrics> labelMetrics = new HashMap<>();
-        for (Map.Entry<String, List<SampleResult>> entry : resultsByLabel.entrySet()) {
-            String label = entry.getKey();
-            List<SampleResult> samples = entry.getValue();
-            SLOAnalysisResult.LabelMetrics metrics = computeLabelMetrics(samples);
-            labelMetrics.put(label, metrics);
-        }
-        result.setLabelMetrics(labelMetrics);
-    }
-
-    /**
-     * Compute metrics for a single label.
-     */
-    private SLOAnalysisResult.LabelMetrics computeLabelMetrics(List<SampleResult> samples) {
-        SLOAnalysisResult.LabelMetrics metrics = new SLOAnalysisResult.LabelMetrics();
-        int errors = 0;
-        int success = 0;
-        long totalTime = 0;
-        long[] times = new long[samples.size()];
-        for (int i = 0; i < samples.size(); i++) {
-            SampleResult sr = samples.get(i);
-            times[i] = sr.getTime();
-            if (sr.isSuccessful()) {
-                success++;
-            } else {
-                errors++;
-            }
-            totalTime += sr.getTime();
-        }
-        // Sort for percentile calculation
-        java.util.Arrays.sort(times);
-        metrics.setSuccessCount(success);
-        metrics.setErrorCount(errors);
-        metrics.setAvgResponseTime((double) totalTime / samples.size());
-        metrics.setMinResponseTime(times[0]);
-        metrics.setMaxResponseTime(times[times.length - 1]);
-        // Percentiles
-        metrics.setP90ResponseTime(percentile(times, 90));
-        metrics.setP95ResponseTime(percentile(times, 95));
-        metrics.setP99ResponseTime(percentile(times, 99));
-        return metrics;
-    }
-
-    /**
-     * Calculate percentile value from sorted array.
-     */
-    private long percentile(long[] sorted, int p) {
-        int index = (int) Math.ceil(p / 100.0 * sorted.length) - 1;
-        index = Math.max(0, Math.min(index, sorted.length - 1));
-        return sorted[index];
-    }
-
-    /**
-     * Evaluate a single SLO against collected metrics.
-     */
-    private void evaluateSLO(SLOConfig.SLODefinition slo, SLOAnalysisResult result) {
-        SLOAnalysisResult.SLOEvaluation evaluation = new SLOAnalysisResult.SLOEvaluation();
-        evaluation.setSloId(slo.getId());
-        evaluation.setMetricType(slo.getMetricType());
-        evaluation.setCritical(slo.getCritical());
-        evaluation.setTarget(slo.getTarget());
-        evaluation.setUnit(slo.getUnit());
-        evaluation.setOperator(slo.getOperator());
-        boolean passed = false;
-        double actualValue = 0.0;
-        SLOAnalysisResult.LabelMetrics labelMetrics = null;
-        if (slo.getLabel() != null && !slo.getLabel().isEmpty()) {
-            labelMetrics = result.getLabelMetrics().get(slo.getLabel());
-        }
-        switch (slo.getMetricType()) {
+    /** Maps a JSON SLO definition; null for metric types this version cannot evaluate. */
+    private static SloDefinition toDefinition(SLOConfig.SLODefinition slo) {
+        String type = slo.getMetricType() == null ? "" : slo.getMetricType().toUpperCase(Locale.ROOT);
+        SloMetric metric;
+        switch (type) {
             case "RESPONSE_TIME":
-                if (labelMetrics != null) {
-                    actualValue = slo.getPercentile() != null ? getSLOResultPercentile(labelMetrics, slo.getPercentile()) : labelMetrics.getAvgResponseTime();
-                    passed = compareValues(actualValue, slo.getOperator(), slo.getTarget());
-                    evaluation.setActualValue(actualValue);
-                } else {
-                    actualValue = result.getAggregateAvgResponseTime();
-                    passed = compareValues(actualValue, slo.getOperator(), slo.getTarget());
-                    evaluation.setActualValue(actualValue);
-                }
+                metric = slo.getPercentile() != null ? SloMetric.LATENCY_PERCENTILE : SloMetric.LATENCY_MEAN;
                 break;
             case "ERROR_RATE":
-                actualValue = labelMetrics != null ? (labelMetrics.getErrorCount() * 100.0) / (labelMetrics.getSuccessCount() + labelMetrics.getErrorCount()) : result.getAggregateErrorRate();
-                passed = compareValues(actualValue, slo.getOperator(), slo.getTarget());
-                evaluation.setActualValue(actualValue);
+                metric = SloMetric.ERROR_RATE_PCT;
                 break;
             case "SUCCESS_RATE":
-                actualValue = labelMetrics != null ? (labelMetrics.getSuccessCount() * 100.0) / (labelMetrics.getSuccessCount() + labelMetrics.getErrorCount()) : result.getAggregateSuccessRate();
-                passed = compareValues(actualValue, slo.getOperator(), slo.getTarget());
-                evaluation.setActualValue(actualValue);
+                metric = SloMetric.SUCCESS_RATE_PCT;
                 break;
             case "THROUGHPUT":
-                // Would need elapsed time from test - simplified for v1
-                actualValue = -1;
-                evaluation.setSkipped(true);
+                metric = SloMetric.THROUGHPUT_RPS;
                 break;
             default:
                 LOG.warn("Unknown SLO metric type: {}", slo.getMetricType());
-                evaluation.setSkipped(true);
+                return null;
         }
-        evaluation.setPassed(passed);
-        evaluation.setAiHint(slo.getAiHint());
-        result.getSloEvaluations().add(evaluation);
+        if (slo.getTarget() == null) {
+            throw new IllegalArgumentException("SLO '" + slo.getId() + "' in the SLO config has no target");
+        }
+        Comparison cmp = Comparison.parse(slo.getOperator() != null ? slo.getOperator() : "LTE");
+        double percentile = slo.getPercentile() != null ? slo.getPercentile() : 0;
+        return new SloDefinition(slo.getId(), slo.getLabel(), metric, percentile, slo.getTarget(), cmp,
+                PercentileMethod.NEAREST_RANK, SloWindow.FULL, Boolean.TRUE.equals(slo.getCritical()),
+                slo.getAiHint(), "slo-config.json");
     }
 
-    /**
-     * Compare actual value against target using operator.
-     */
-    private boolean compareValues(double actual, String operator, double target) {
-        switch (operator != null ? operator.toUpperCase() : "LTE") {
-            case "LTE":
-            case "<=":
-                return actual <= target;
-            case "GTE":
-            case ">=":
-                return actual >= target;
-            case "LT":
-            case "<":
-                return actual < target;
-            case "GT":
-            case ">":
-                return actual > target;
-            case "EQ":
-            case "=":
-                return Math.abs(actual - target) < 0.001;
-            default:
-                return actual <= target;
-        }
-    }
-
-    /**
-     * Get percentile value from label metrics.
-     */
-    private double getSLOResultPercentile(SLOAnalysisResult.LabelMetrics metrics, int percentile) {
-        switch (percentile) {
-            case 90:
-                return metrics.getP90ResponseTime();
-            case 95:
-                return metrics.getP95ResponseTime();
-            case 99:
-                return metrics.getP99ResponseTime();
-            default:
-                return metrics.getAvgResponseTime();
-        }
+    private static SLOAnalysisResult.SLOEvaluation skipped(SLOConfig.SLODefinition slo) {
+        SLOAnalysisResult.SLOEvaluation evaluation = new SLOAnalysisResult.SLOEvaluation();
+        evaluation.setSloId(slo.getId());
+        evaluation.setMetricType(slo.getMetricType());
+        evaluation.setCritical(Boolean.TRUE.equals(slo.getCritical()));
+        evaluation.setTarget(slo.getTarget());
+        evaluation.setUnit(slo.getUnit());
+        evaluation.setOperator(slo.getOperator());
+        evaluation.setSkipped(true);
+        evaluation.setPassed(false);
+        evaluation.setAiHint("Unknown SLO metric type '" + slo.getMetricType() + "'");
+        return evaluation;
     }
 
     /**

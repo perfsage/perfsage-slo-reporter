@@ -1,6 +1,6 @@
 # Examples
 
-This document contains practical examples of PerfSage SLO Reporter configurations for common use cases.
+This document contains practical examples of Reveal Listener for JMeter (formerly PerfSage SLO Reporter) configurations for common use cases.
 
 ## Table of Contents
 
@@ -98,7 +98,7 @@ Monitoring database query performance in a data-intensive application.
 
 ```properties
 perfsage.slo.enabled=true
-perfsage.slo.report.format=html,csv
+perfsage.slo.report.format=html,json
 perfsage.slo.report.dir=${JMETER_HOME}/reports/db
 
 # SELECT query response time (< 50ms at p95)
@@ -206,19 +206,20 @@ jobs:
 
       - name: Download JMeter
         run: |
-          wget https://dlcdn.apache.org//jmeter/binaries/apache-jmeter-5.6.3.tgz
+          wget https://archive.apache.org/dist/jmeter/binaries/apache-jmeter-5.6.3.tgz
           tar -xzf apache-jmeter-5.6.3.tgz
 
-      - name: Build SLO Reporter
+      - name: Build Reveal Listener
         run: |
           cd perfsage-slo-reporter
           mvn -B package
-          cp target/*.jar ../apache-jmeter-5.6.3/lib/ext/
+          VERSION=$(mvn -q -DforceStdout help:evaluate -Dexpression=project.version)
+          cp "target/perfsage-slo-reporter-${VERSION}.jar" ../apache-jmeter-5.6.3/lib/ext/
 
       - name: Run Performance Tests
         run: |
           cd apache-jmeter-5.6.3
-          bin/jmeter -n -t ../perf-tests.jmx -l results.jtl -p ../user.properties
+          bin/jmeter -n -t ../perf-tests.jmx -l results.jtl -q ../user.properties
 
       - name: Upload Results
         uses: actions/upload-artifact@v4
@@ -258,18 +259,19 @@ jobs:
         </HTTPSamplerProxy>
         <hashTree/>
 
-        <!-- PerfSage SLO Reporter Listener -->
-        <ResultCollector guiclass="ResultCollector" testclass="ResultCollector" testname="PerfSage SLO Reporter">
-          <boolProp name="ResultCollector.error_logging">false</boolProp>
-          <objProp>
-            <name>saveConfig</name>
-            <value class="SampleSaveConfiguration">
-              <time>true</time>
-              <latency>true</latency>
-            </value>
-          </objProp>
-          <stringProp name="filename">results.jtl</stringProp>
-        </ResultCollector>
+        <!-- Reveal Listener for JMeter -->
+        <BackendListener guiclass="BackendListenerGui" testclass="BackendListener" testname="Reveal Listener">
+          <elementProp name="arguments" elementType="Arguments" guiclass="ArgumentsPanel" testclass="Arguments">
+            <collectionProp name="Arguments.arguments">
+              <elementProp name="outputDir" elementType="Argument">
+                <stringProp name="Argument.name">outputDir</stringProp>
+                <stringProp name="Argument.value">reports</stringProp>
+                <stringProp name="Argument.metadata">=</stringProp>
+              </elementProp>
+            </collectionProp>
+          </elementProp>
+          <stringProp name="classname">com.perfsage.jmeter.RevealListener</stringProp>
+        </BackendListener>
         <hashTree/>
       </hashTree>
     </hashTree>
@@ -283,32 +285,56 @@ jobs:
 
 ### Sample Report Output (JSON)
 
+Trimmed from a real run (JMeter 5.6.3, live push to a Reveal stub, SignalPilot stub):
+
 ```json
 {
-  "reportId": "slo-20250110-143052",
-  "timestamp": "2025-01-10T14:30:52Z",
-  "overallStatus": "PARTIAL_FAILURE",
-  "sloResults": [
+  "version": "1.1.0",
+  "configName": "perfsage.yaml (/work/perfsage.yaml)",
+  "totalSamples": 99867,
+  "totalErrors": 982,
+  "aggregateErrorRate": 0.9833077993731663,
+  "allSlosPassed": true,
+  "sloEvaluations": [
     {
-      "name": "Checkout Page Response Time",
-      "status": "PASS",
-      "actualValue": 847,
-      "threshold": 2000,
+      "sloId": "items-p95",
+      "metricType": "RESPONSE_TIME",
+      "target": 250.0,
       "unit": "ms",
-      "percentile": 95
+      "operator": "LTE",
+      "actualValue": 20.0,
+      "passed": true,
+      "critical": false,
+      "skipped": false,
+      "aiHint": "p95 for 'GET /api/items/{id}' is 20.00 ms (meets lte 250.00, steady-state window) -> pass.",
+      "label": "GET /api/items/{id}",
+      "percentileMethod": "nearest-rank",
+      "window": "steady-state",
+      "source": "perfsage.yaml"
     },
-    {
-      "name": "Payment Gateway Throughput",
-      "status": "FAIL",
-      "actualValue": 42,
-      "threshold": 50,
-      "unit": "tps",
-      "severity": "HIGH"
-    }
+    "... one object per SLO ..."
   ],
-  "recommendations": [
-    "Payment gateway throughput is 16% below target. Consider scaling payment service instances.",
-    "Checkout response times are healthy with good margin."
-  ]
+  "run": {
+    "runId": "01MAFJ9S5CMFY79ATWTTTPTKCA",
+    "project": "shop-e2e",
+    "environment": "local",
+    "scenario": "smoke-20u",
+    "sloSource": "perfsage.yaml (/work/perfsage.yaml)",
+    "releaseAtStart": "1.4.2"
+  },
+  "reveal": {
+    "liveRunId": "lr-01MAFJ9S5CMFY79ATWTTTPTKCA",
+    "reportId": "rpt-lr-01MAFJ9S5CMFY79ATWTTTPTKCA",
+    "drained": true,
+    "recordsOffered": 99867,
+    "recordsDropped": 0,
+    "framesSent": 60,
+    "retries": 7
+  },
+  "signalPilot": {
+    "url": "http://127.0.0.1:28082",
+    "runId": "01MAFJ9S5CMFY79ATWTTTPTKCA",
+    "analysisId": "an-01MAFJ9S5CMFY79ATWTTTPTKCA"
+  }
 }
 ```

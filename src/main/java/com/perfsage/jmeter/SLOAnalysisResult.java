@@ -1,5 +1,6 @@
 package com.perfsage.jmeter;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -15,7 +16,7 @@ public class SLOAnalysisResult {
 
     /** Version of the analysis format */
     @JsonProperty("version")
-    private String version = "1.0.0";
+    private String version = "1.1.0";
 
     /** Name of the SLO config used */
     @JsonProperty("configName")
@@ -75,6 +76,66 @@ public class SLOAnalysisResult {
     /** Statistical / heuristic anomaly notes (Phase 1); not from external AI APIs. */
     @JsonProperty("anomalies")
     private List<AnomalyFinding> anomalies = new ArrayList<>();
+
+    /** Run identity, timeline and SLO source (since format 1.1.0). */
+    @JsonProperty("run")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private RunInfo run;
+
+    /** Live push to Reveal, when a Reveal URL was configured (since format 1.1.0). */
+    @JsonProperty("reveal")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private RevealInfo reveal;
+
+    /** SignalPilot load-test mode, when a SignalPilot URL was configured (since format 1.1.0). */
+    @JsonProperty("signalPilot")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private SignalPilotInfo signalPilot;
+
+    /**
+     * @param steadyStateStartMs start of the steady-state window (Reveal's warmup rule)
+     * @param sloSource          {@code perfsage.yaml}, {@code perfsage.slo properties} or {@code listener parameters}
+     * @param percentileNote     how percentiles were computed and how accurate they are
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record RunInfo(String runId, String producer, String project, String environment, String scenario,
+                          Long startMs, Long steadyStateStartMs, Long endMs, String sloSource, String releaseAtStart,
+                          String releaseAtEnd, String percentileNote, Long aggregatorRetainedBytes) {
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record RevealInfo(String url, String liveRunId, String reportId, boolean drained, String error,
+                             long recordsOffered, long recordsDropped, long framesSent, long retries, long throttled,
+                             long maxFramesPending, boolean abortRequested, String abortReason, String spoolDir) {
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record SignalPilotInfo(String url, String runId, String analysisId, String error) {
+    }
+
+    public RunInfo getRun() {
+        return run;
+    }
+
+    public void setRun(RunInfo run) {
+        this.run = run;
+    }
+
+    public RevealInfo getReveal() {
+        return reveal;
+    }
+
+    public void setReveal(RevealInfo reveal) {
+        this.reveal = reveal;
+    }
+
+    public SignalPilotInfo getSignalPilot() {
+        return signalPilot;
+    }
+
+    public void setSignalPilot(SignalPilotInfo signalPilot) {
+        this.signalPilot = signalPilot;
+    }
 
     public String getVersion() {
         return version;
@@ -329,6 +390,58 @@ public class SLOAnalysisResult {
 
         @JsonProperty("aiHint")
         private String aiHint;
+
+        /** Transaction name the SLO applies to ({@code *} = whole run). */
+        @JsonProperty("label")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String label;
+
+        /** {@code nearest-rank}, {@code linear} or {@code ddsketch} for percentile SLOs. */
+        @JsonProperty("percentileMethod")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String percentileMethod;
+
+        /** {@code steady-state} or {@code full}. */
+        @JsonProperty("window")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String window;
+
+        /** Where the SLO was defined: perfsage.yaml, perfsage.slo properties or listener parameters. */
+        @JsonProperty("source")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String source;
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(String label) {
+            this.label = label;
+        }
+
+        public String getPercentileMethod() {
+            return percentileMethod;
+        }
+
+        public void setPercentileMethod(String percentileMethod) {
+            this.percentileMethod = percentileMethod;
+        }
+
+        public String getWindow() {
+            return window;
+        }
+
+        public void setWindow(String window) {
+            this.window = window;
+        }
+
+        public String getSource() {
+            return source;
+        }
+
+        public void setSource(String source) {
+            this.source = source;
+        }
 
         public String getSloId() {
             return sloId;
